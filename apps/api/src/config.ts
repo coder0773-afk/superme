@@ -14,6 +14,8 @@ const Env = z.object({
   ANTHROPIC_API_KEY: z.string().default(''),
   AI_MODEL: z.string().default('claude-haiku-5-5'),
   AI_TIMEOUT_MS: z.coerce.number().default(30_000),
+  /** Model calls allowed per UTC day across all workers (SM-005); beyond it drafts use the offline drafter. */
+  AI_DAILY_CALL_BUDGET: z.coerce.number().int().min(0).default(2000),
   EMAIL_TRANSPORT: z.enum(['console', 'ses']).default('console'),
   EMAIL_FROM: z.string().default('Super Me <hello@superme.in>'),
   AWS_REGION: z.string().default('ap-south-1'),

@@ -114,7 +114,7 @@ All settings are in `.env.example`, with comments. The main ones:
 | `APP_ORIGIN` | API | Public site origin, used for the cross-site request check and email links |
 | `COOKIE_SECRET`, `COOKIE_SECURE` | API | Signs cookies; secure cookies in staging and production |
 | `DEV_EXPOSE_OTP` | API | Shows the code on screen (development only) |
-| `ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS` | Worker | AI drafting; empty key means the offline drafter |
+| `ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS`, `AI_DAILY_CALL_BUDGET` | Worker | AI drafting; empty key means the offline drafter. `AI_DAILY_CALL_BUDGET` (default 2000) caps model calls per UTC day; beyond it drafts use the offline drafter and an alarm fires |
 | `EMAIL_TRANSPORT`, `EMAIL_FROM`, `AWS_REGION` | Worker | `console` logs emails; `ses` sends them |
 | `TURNSTILE_SECRET`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | API, web | Bot check on sign-in (required in production) |
 | `REVALIDATE_SECRET`, `WEB_INTERNAL_URL` | Worker, web | Lets the worker purge cached pages |

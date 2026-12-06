@@ -12,6 +12,7 @@ import { EXAMPLE_STORY, SITE_HOST } from '@/lib/site';
 import { Orb } from '@/components/Orb';
 import { ProfileView } from '@/components/ProfileView';
 import { AuthForm } from '@/components/AuthForm';
+import { Turnstile, turnstileEnabled } from '@/components/Turnstile';
 
 type Stage = 'write' | 'review' | 'verify' | 'publish';
 type Saved = { stage: Stage; story: string; focus: Focus; draftId?: string; changes?: string[] };
@@ -46,6 +47,10 @@ export function CreateFlow() {
   const [listening, setListening] = useState(false);
   const stopped = useRef(false);
   const taRef = useRef<HTMLTextAreaElement>(null);
+  // Bot check for drafting before sign-in (SM-005). Tokens are single-use, so the widget is re-mounted after each try.
+  const [botToken, setBotToken] = useState('');
+  const [botKey, setBotKey] = useState(0);
+  const onBotToken = useCallback((t: string) => setBotToken(t), []);
 
   // Restore progress (story text, stage and draft) so a refresh or the email round-trip never loses work.
   useEffect(() => {
@@ -77,9 +82,13 @@ export function CreateFlow() {
     if (!s) return;
     const story = s.story.trim();
     if (story.length < LIMITS.storyMin) { setErr('Write a little more — a couple of sentences about who you are is enough.'); taRef.current?.focus(); return; }
+    const needsBotCheck = turnstileEnabled && !me?.user;
+    if (needsBotCheck && !botToken) { setErr('Please complete the security check.'); return; }
     setErr(''); stopped.current = false; setBusy('draft'); setMsgI(0);
     try {
-      const d0 = await api<DraftDto>('/drafts', { method: 'POST', body: { story, focus: s.focus } });
+      const turnstileToken = needsBotCheck ? botToken : undefined;
+      if (needsBotCheck) { setBotToken(''); setBotKey((k) => k + 1); }
+      const d0 = await api<DraftDto>('/drafts', { method: 'POST', body: { story, focus: s.focus, turnstileToken } });
       const d = await poll(d0.id);
       if (d.status === 'failed' || !d.content) throw new ApiError(0, 'failed', d.error || 'We couldn’t draft your profile. Please try again.');
       setDraft(d); update({ draftId: d.id, stage: 'review', changes: [] }); window.scrollTo(0, 0);
@@ -170,6 +179,7 @@ export function CreateFlow() {
               <button className="composer-go" onClick={generate} disabled={!!busy}><Orb size={18} mono="#fff" />Generate my profile<span>1/3</span></button>
             </div>
           </div>
+          {!me?.user && <Turnstile key={botKey} onToken={onBotToken} />}
           <ErrBox />
         </div><aside className="write-side">
           <div className="nudges"><span className="small muted">Not sure what to write? Tap to add:</span>

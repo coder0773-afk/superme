@@ -10,6 +10,6 @@ import { TurnstileService } from './turnstile.service.js';
 @Module({
   controllers: [AuthController],
   providers: [AuthService, OtpService, SessionService, TurnstileService, AuthGuard, OptionalAuthGuard],
-  exports: [SessionService, AuthGuard, OptionalAuthGuard]
+  exports: [SessionService, AuthGuard, OptionalAuthGuard, TurnstileService]
 })
 export class AuthModule {}

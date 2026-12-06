@@ -173,7 +173,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-005 — AI drafting abuse: cost and denial of service
 
 - **Severity:** High.
-- **Status:** Confirmed.
+- **Status:** Confirmed, and by test on the unfixed code: anonymous drafts were accepted without or with a forged Turnstile token, and one draft attempt made 3 provider calls on a 529. **Remediation: Fixed — Pending Verification** (local tests pass; the Turnstile widget in the create flow and the CloudWatch alarm need checking on staging). See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** `apps/api/src/drafts/*`, worker, WAF.
 - **Evidence:**
   - `drafts.controller.ts:17-21`: a missing or overlong `sm_anon` cookie mints a fresh anonymous identity. The per-anonymous limit (3 per day, `drafts.service.ts:250`) is keyed to a cookie the client throws away.

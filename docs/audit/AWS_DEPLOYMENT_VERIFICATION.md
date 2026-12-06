@@ -27,3 +27,5 @@ Status 2026-12-06: **nothing has been verified.** No AWS environment exists; the
 | 21 | Secrets: `ANTHROPIC_API_KEY` and `TURNSTILE_SECRET` populated; none appear in task-definition environment or logs | secrets.tf | `aws ecs describe-task-definition`; CloudWatch search | — |
 | 22 | Graceful ECS deploy: no 5xx spike during rollout; worker drains on SIGTERM | ecs.tf | Deploy during a k6 test | — |
 | 23 | Browser API calls work through the site: `/api/v1/*` reaches the API service (the web image's routes manifest must not point at `localhost:4000`) | SM-043 | `curl -s https://<site>/api/v1/me` returns JSON, not 500; inspect `.next/routes-manifest.json` in the image | — |
+| 24 | Anonymous drafting with real Turnstile keys: the widget shows on the write step; a draft succeeds; a retry after an error works; a request without a token gets `400 bot_check` | SM-005 | Browser test plus `curl -X POST /api/v1/drafts` without a token | — |
+| 25 | The AI budget alarm fires: set `AI_DAILY_CALL_BUDGET=1` on staging, create 2 drafts, the second is `local-rules-budget`, and an SNS email arrives | SM-005 | Staging task-definition override; check the SNS inbox | — |

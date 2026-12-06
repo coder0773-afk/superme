@@ -40,7 +40,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-003 | High | Verified Fixed (locally against Redis 7.4; fix log; per-email cap deliberately not added) | Atomic OTP verify in a Lua script (increment first, then compare, then delete on success); per-email and per-IP verify limits | 50 concurrent wrong guesses give at most 5 evaluated; per-email cap across reissued codes | — | No |
 | SM-020 | Low | Verified Fixed (atomic consume in SM-003; `ON CONFLICT` not needed while only one verify can pass) | (Same change as SM-003.) User insert with `ON CONFLICT` | 2 parallel correct verifications give one 200 and no 500 | SM-003 | No |
 | SM-004 | High | Fixed — Pending Verification (local tests pass; staging header chain, AWS checklist #4; see fix log) | `trustProxy` set to the hop count or CIDRs; one canonical client-IP header from `CloudFront-Viewer-Address`, trusted only from internal callers | Spoofed `X-Forwarded-For` ignored; per-IP limit holds with rotated `X-Forwarded-For` | — | Yes (confirm the hop chain on staging) |
-| SM-005 | High | Open | Turnstile on anonymous draft creation; global daily AI budget in Redis plus alarm; SDK `maxRetries: 0`; cross-draft refine cap | Cookie-less, `X-Forwarded-For`-rotating draft spam is limited; budget exhaustion gives 429 or fallback; provider call count per job | SM-004 | No |
+| SM-005 | High | Fixed — Pending Verification (local tests pass; staging: widget and alarm; see fix log) | Turnstile on anonymous draft creation; global daily AI budget in Redis plus alarm; SDK `maxRetries: 0`; cross-draft refine cap | Cookie-less, `X-Forwarded-For`-rotating draft spam is limited; budget exhaustion gives 429 or fallback; provider call count per job | SM-004 | No |
 | SM-006 | Med | Open | No plaintext code in the job (encrypt, or generate in the worker); `removeOnComplete` true and short `removeOnFail` for email; never log the OTP subject; refuse console transport in production | Redis scan finds no code after `otp/request`; console log contains no code | — | No |
 
 ### Phase D — Data integrity and privacy
@@ -269,3 +269,61 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - Confirm on the first staging deploy (AWS checklist #23). The arm64 build was not run locally.
   - The smoke test runs after rollout. A pre-rollout check would need the image to be started in CI; that is optional now that the build guard exists.
 - **Cleanup:** the test images and containers (`superme-web:sm043`, `sm043-*`, network `sm043net`) were removed. The `node:22-bookworm-slim` base image remains in the local Docker cache.
+
+### SM-005 — AI drafting abuse: cost and denial of service (2026-12-06) — Fixed, Pending Verification
+
+- **Root cause:**
+  - Nothing bounded total model spend.
+  - Anonymous drafts relied on a cookie the client can throw away, plus a per-IP limit (spoofable until SM-004).
+  - `POST /drafts` had no bot check.
+  - The SDK retried twice inside each of the 2 queue attempts, so one draft could cost up to 6 calls.
+- **Change** (numbers approved by the owner 2026-12-06):
+  1. **Bot check:** anonymous `POST /drafts` requires a Turnstile token, using the existing `TurnstileService`, which fails open only when Cloudflare is unreachable. Signed-in users are exempt; they are limited per account. The create page shows the widget before sign-in, and re-mounts it after each attempt because tokens are single-use.
+  2. **Global daily budget:** `AI_DAILY_CALL_BUDGET`, default **2,000 model calls per UTC day**, is shared by all workers through a Redis counter (`RedisAiBudget`) and checked inside `AiGateway` before every provider call.
+     - It counts first drafts, refinements and retries alike: every call costs money.
+     - When the budget is exhausted, or Redis does not answer within 2 s, the gateway uses the offline drafter (`model = local-rules-budget`). People still get a profile, and no paid call is made.
+     - The first refusal each day logs `ai.budget_exhausted`; a failed check logs `ai.budget_unavailable`.
+  3. **Alert:** a CloudWatch log metric filter and alarm on each of those log lines, sent to the existing SNS alarm topic (`infra/terraform/monitoring.tf`).
+  4. **Retries:** SDK `maxRetries: 0`. BullMQ's 2 attempts remain, so there are at most 2 provider calls per draft.
+- **Files changed:**
+  - API: `apps/api/src/ai/ai-budget.ts` (new), `apps/api/src/ai/ai-gateway.ts`, `apps/api/src/worker.ts`, `apps/api/src/config.ts`, `apps/api/src/drafts/drafts.controller.ts` and `apps/api/src/auth/auth.module.ts` (exports `TurnstileService`).
+  - Web and docs: `apps/web/app/create/create-flow.tsx`, `infra/terraform/monitoring.tf`, `.env.example` and `README.md`.
+  - Tests: `apps/api/test/ai-gateway.test.ts` (new) and `apps/api/test/drafts-turnstile.test.ts` (new).
+- **Compatibility and product impact:**
+  - **API contract:** `POST /drafts` accepts an optional `turnstileToken`. Anonymous callers get `400 bot_check` without a valid token **when `TURNSTILE_SECRET` is set**. Development, CI and e2e (no secret) are unaffected.
+  - **Budget fallback:** past the budget, drafts are plainer (rule-based) for the rest of the UTC day, and refinements apply only simple deterministic edits.
+  - No migration.
+  - **Terraform:** 2 new metric filters and 2 alarms. Source only: `terraform validate` passes, **nothing applied**.
+  - `AI_DAILY_CALL_BUDGET` is not set in `ecs.tf`, so the default of 2000 applies.
+- **Regression tests:**
+  - `ai-gateway.test.ts` (7), using a fake provider through an injected `fetch`, so no network or key is involved:
+    - exactly one provider request per attempt on 529, 500 or 429;
+    - a successful call is sanitised and counted once;
+    - an exhausted budget means no provider call for draft or refine;
+    - with no key, no budget is spent.
+  - Redis budget, also in `ai-gateway.test.ts`:
+    - exactly `limit` calls across two instances racing, with a single alert;
+    - the key has a TTL;
+    - the count resets at the UTC day boundary;
+    - it fails closed when Redis errors or hangs (2 s timeout).
+  - `drafts-turnstile.test.ts` (4; full app with a Turnstile secret, Cloudflare stubbed):
+    - no token gives 400 and no anonymous cookie is set;
+    - a forged token gives 400;
+    - a valid token gives 201;
+    - a signed-in user needs no token.
+- **Commands run and results:**
+  - Fixed code:
+    - `pnpm -r build` and `pnpm -r typecheck`: pass. The test files type-check.
+    - `apps/api`: `vitest run` gives **33/33** across 4 files (Postgres 17 and Redis 7.4 in Docker).
+    - `apps/web`: `vitest run` gives **24/24**. Shared: 7/7.
+    - `terraform validate` (hashicorp/terraform:1.9, run in a throwaway container copy): valid. `terraform fmt -check` reports only pre-existing alignment in `locals.alarms`, which I left untouched.
+  - Original code (temporary `git show HEAD:` copies of the gateway, drafts controller and auth module, restored afterwards):
+    - the Turnstile tests fail: anonymous drafts were accepted without or with a forged token;
+    - a stubbed 529 provider received **3** requests per attempt (6 per draft).
+- **Not run:** the Playwright e2e suite. Its browsers are not installed here, and CI runs it. It runs without a Turnstile site key, so the create flow takes the same path as before, but the widget path is unverified in a browser.
+- **Remaining risk / still to verify:**
+  1. On staging with real Turnstile keys, the widget appears on the write step, a draft can be created, and a retry after an error gets a fresh token.
+  2. The alarm fires: set `AI_DAILY_CALL_BUDGET=1` on staging and create 2 drafts.
+  3. The 2,000-call default is a cost ceiling, not a measured figure. Revisit with real cost per draft (PERFORMANCE_REPORT).
+  4. Per-user and anonymous refine caps are unchanged (15 per draft per day); the global budget bounds their total.
+  5. Turnstile fails open if Cloudflare is unreachable. During such an outage only the per-cookie and per-IP limits and the global budget apply.

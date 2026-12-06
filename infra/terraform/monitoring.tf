@@ -32,3 +32,35 @@ resource "aws_cloudwatch_metric_alarm" "a" {
   alarm_actions       = [aws_sns_topic.alarms.arn]
   ok_actions          = [aws_sns_topic.alarms.arn]
 }
+
+# SM-005: the worker logs `ai.budget_exhausted` (once per UTC day) when the daily model-call budget is used up and
+# drafts switch to the offline drafter. Alert so someone can decide whether to raise AI_DAILY_CALL_BUDGET or
+# investigate abuse. `ai.budget_unavailable` (Redis did not answer the budget check) is counted the same way.
+resource "aws_cloudwatch_log_metric_filter" "ai_budget" {
+  for_each       = { exhausted = "ai.budget_exhausted", unavailable = "ai.budget_unavailable" }
+  name           = "${local.name}-ai-budget-${each.key}"
+  log_group_name = aws_cloudwatch_log_group.app["worker"].name
+  pattern        = "{ $.msg = \"${each.value}\" }"
+  metric_transformation {
+    name          = "AiBudget-${each.key}"
+    namespace     = "SuperMe/${var.env}"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "ai_budget" {
+  for_each            = aws_cloudwatch_log_metric_filter.ai_budget
+  alarm_name          = "${local.name}-ai-budget-${each.key}"
+  alarm_description   = "AI drafts are falling back to the offline drafter (SM-005). See REMEDIATION_TRACKER.md."
+  namespace           = "SuperMe/${var.env}"
+  metric_name         = each.value.metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+}

@@ -5,6 +5,7 @@ import { Redis } from 'ioredis';
 import { createDb, drafts, lt, sessions } from '@superme/db';
 import { config } from './config.js';
 import { AiGateway } from './ai/ai-gateway.js';
+import { RedisAiBudget } from './ai/ai-budget.js';
 import { runDraft as runDraftJob } from './jobs/drafts.js';
 import { sendEmail } from './jobs/email.js';
 import { QUEUE, createQueues, DraftJob, EmailJob, RevalidateJob } from './infra/queues.js';
@@ -18,8 +19,11 @@ await initSentry('worker');
 const c = config();
 const connection = new Redis(c.REDIS_URL, { maxRetriesPerRequest: null });
 const { db, pool } = createDb(c.DATABASE_URL, 5);
-const ai = new AiGateway({ apiKey: c.ANTHROPIC_API_KEY, model: c.AI_MODEL, timeoutMs: c.AI_TIMEOUT_MS });
-console.log(`worker starting (ai=${ai.mode})`);
+const ai = new AiGateway(
+  { apiKey: c.ANTHROPIC_API_KEY, model: c.AI_MODEL, timeoutMs: c.AI_TIMEOUT_MS },
+  { budget: new RedisAiBudget(connection, c.AI_DAILY_CALL_BUDGET) }
+);
+console.log(`worker starting (ai=${ai.mode}, daily model-call budget=${c.AI_DAILY_CALL_BUDGET})`);
 
 let cf: CloudFrontClient | undefined;
 async function runRevalidate(job: Job<RevalidateJob>) {

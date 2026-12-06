@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import {
   DRAFT_JSON_SCHEMA, draftUserPrompt, Focus, localDraft, ProfileContent, PROMPT_VERSION, refineUserPrompt, sanitizeDraft, SYSTEM_PROMPT
 } from '@superme/shared';
+import type { AiBudget } from './ai-budget.js';
 
 export interface DraftResult {
   content: ProfileContent;
@@ -21,23 +22,38 @@ export class AiUnavailableError extends Error {}
  */
 export class AiGateway {
   private readonly client: Anthropic | null;
-  constructor(private readonly opts: { apiKey: string; model: string; timeoutMs: number }) {
-    this.client = opts.apiKey ? new Anthropic({ apiKey: opts.apiKey, timeout: opts.timeoutMs, maxRetries: 2 }) : null;
+  constructor(
+    private readonly opts: { apiKey: string; model: string; timeoutMs: number },
+    private readonly deps: { budget?: AiBudget; fetch?: typeof fetch } = {}
+  ) {
+    // No SDK retries (SM-005): the queue retries a failed job once, so one draft costs at most 2 model calls.
+    this.client = opts.apiKey
+      ? new Anthropic({ apiKey: opts.apiKey, timeout: opts.timeoutMs, maxRetries: 0, ...(deps.fetch ? { fetch: deps.fetch } : {}) })
+      : null;
   }
 
   get mode(): 'anthropic' | 'local' { return this.client ? 'anthropic' : 'local'; }
 
+  /** True when a paid call may be made now: a client exists and the global daily budget has room. */
+  private async allowed(): Promise<boolean> {
+    if (!this.client) return false;
+    return this.deps.budget ? this.deps.budget.take() : true;
+  }
+
   async draft(story: string, focus: Focus, base?: Partial<ProfileContent>): Promise<DraftResult> {
     const t0 = Date.now();
-    if (!this.client) return { content: localDraft(story, base), model: 'local-rules', promptVersion: PROMPT_VERSION, latencyMs: Date.now() - t0 };
+    if (!(await this.allowed())) return { content: localDraft(story, base), model: this.localModel(), promptVersion: PROMPT_VERSION, latencyMs: Date.now() - t0 };
     return this.call(draftUserPrompt(story, focus), base, t0);
   }
 
   async refine(story: string, current: ProfileContent, instruction: string, focus: Focus): Promise<DraftResult> {
     const t0 = Date.now();
-    if (!this.client) return { content: localRefine(current, instruction), model: 'local-rules', promptVersion: PROMPT_VERSION, latencyMs: Date.now() - t0 };
+    if (!(await this.allowed())) return { content: localRefine(current, instruction), model: this.localModel(), promptVersion: PROMPT_VERSION, latencyMs: Date.now() - t0 };
     return this.call(refineUserPrompt(story, current, instruction, focus), current, t0);
   }
+
+  /** Recorded on the draft, so the fallback rate is measurable: no key configured vs budget reached. */
+  private localModel() { return this.client ? 'local-rules-budget' : 'local-rules'; }
 
   private async call(user: string, base: Partial<ProfileContent> | undefined, t0: number): Promise<DraftResult> {
     const msg = await this.client!.messages.create({
