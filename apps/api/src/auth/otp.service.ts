@@ -1,4 +1,5 @@
-import { HttpStatus, Inject, Injectable } from '@nestjs/common';
+import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
+import { AuditService } from '../infra/audit.service.js';
 import type { Redis } from 'ioredis';
 import { LIMITS } from '@superme/shared';
 import { config } from '../config.js';
@@ -46,7 +47,8 @@ export class OtpService {
   constructor(
     @Inject(REDIS) private readonly redis: Redis,
     @Inject(QUEUES) private readonly queues: Queues,
-    private readonly limits: RateLimitService
+    private readonly limits: RateLimitService,
+    @Optional() private readonly audit?: AuditService
   ) {}
 
   private key = (email: string) => `otp:${email}`;
@@ -83,6 +85,11 @@ export class OtpService {
     if (r === 'expired') throw apiError(HttpStatus.BAD_REQUEST, 'code_expired', 'That code has expired. Ask for a new one.');
     if (r === 'locked') throw apiError(HttpStatus.BAD_REQUEST, 'too_many_attempts', 'Too many wrong tries. Ask for a new code.');
     const left = LIMITS.otpMaxAttempts - Number(r.slice('wrong:'.length));
+    if (left === 0) {
+      // The guess that used up the last try: recorded once per code (SM-042). The address is identified by a keyed
+      // hash, so the audit log can link repeated lockouts without holding the address itself.
+      await this.audit?.record('otp.lockout', { subject: `email:${hmac(config().COOKIE_SECRET, `audit:${email}`).slice(0, 24)}`, ip });
+    }
     throw apiError(HttpStatus.BAD_REQUEST, 'wrong_code', left > 0 ? `That code isn’t right. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong tries. Ask for a new code.');
   }
 }

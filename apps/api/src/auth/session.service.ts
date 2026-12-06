@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, Db, eq, gt, sessions, users } from '@superme/db';
+import { AuditService } from '../infra/audit.service.js';
 import { DB } from '../infra/tokens.js';
 import { newToken, sha256 } from '../common/crypto.js';
 import { SESSION_DAYS, SESSION_MAX_DAYS } from '../common/cookies.js';
@@ -8,7 +9,7 @@ const DAY_MS = 86400_000;
 
 @Injectable()
 export class SessionService {
-  constructor(@Inject(DB) private readonly db: Db) {}
+  constructor(@Inject(DB) private readonly db: Db, private readonly audit: AuditService) {}
 
   async create(userId: string, ip: string | null, ua: string | null): Promise<string> {
     const token = newToken();
@@ -45,6 +46,18 @@ export class SessionService {
     return { sessionId: r.sid, expiresAt, user: { id: r.uid, email: r.email } };
   }
 
-  async revoke(sessionId: string) { await this.db.delete(sessions).where(eq(sessions.id, sessionId)); }
-  async revokeAll(userId: string) { await this.db.delete(sessions).where(eq(sessions.userId, userId)); }
+  /** Sign-out. Audited in the same transaction (SM-042). */
+  async revoke(sessionId: string, actor: string, ip: string | null = null) {
+    await this.db.transaction(async (tx) => {
+      await tx.delete(sessions).where(eq(sessions.id, sessionId));
+      await this.audit.recordIn(tx, 'session.revoke', { actor, subject: sessionId, ip });
+    });
+  }
+  /** Sign-out everywhere. Audited with the number of sessions ended (SM-042). */
+  async revokeAll(userId: string, ip: string | null = null) {
+    await this.db.transaction(async (tx) => {
+      const gone = await tx.delete(sessions).where(eq(sessions.userId, userId)).returning({ id: sessions.id });
+      await this.audit.recordIn(tx, 'session.revoke_all', { actor: userId, subject: userId, meta: { sessions: gone.length }, ip });
+    });
+  }
 }

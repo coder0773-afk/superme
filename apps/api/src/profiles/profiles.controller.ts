@@ -41,7 +41,7 @@ export class MeController {
   @Get('export')
   @Header('Cache-Control', 'no-store')
   @Header('Content-Disposition', 'attachment; filename="superme-export.json"')
-  export(@R() req: Req) { return this.profiles.export(req.user!.id); }
+  export(@R() req: Req) { return this.profiles.export(req.user!.id, clientIp(req)); }
 
   @Delete()
   @HttpCode(HttpStatus.OK)

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { createDb, drafts, eq, handles, profiles, profileVersions, sessions, sql, users } from '@superme/db';
+import { auditLog, createDb, drafts, eq, handles, profiles, profileVersions, sessions, sql, users } from '@superme/db';
 import { Redis } from 'ioredis';
 
 const TEST_DB = process.env.TEST_DATABASE_URL ?? 'postgres://superme:superme@localhost:5432/superme_test';
@@ -429,5 +429,70 @@ describe('database integrity (SM-025)', () => {
     const id = await readyDraft(b);
     await db.update(drafts).set({ expiresAt: new Date(Date.now() - 60_000) }).where(eq(drafts.id, id));
     expect((await b.req('POST', '/me/profile/publish', { draftId: id, mode: 'link' })).status).toBe(404);
+  });
+});
+
+describe('audit trail (SM-042)', () => {
+  const HEADLINE = 'Secret-ish headline text 7f3a';
+  const rowsFor = async (actor: string) => db.select().from(auditLog).where(eq(auditLog.actorUserId, actor));
+
+  it('each security-relevant action leaves exactly one audit row, with field names but no personal content', async () => {
+    const email = 'audited@example.com';
+    const b = new Browser('198.18.0.10');
+    const signedIn = await b.signIn(email);
+    const uid = signedIn.user.id as string;
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    expect((await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link' })).status).toBe(200);
+    const me = (await b.req('GET', '/me')).body.profile;
+    expect((await b.req('PUT', '/me/profile', { content: { ...me.content, headline: HEADLINE }, visibility: { ...me.visibility, email: false } })).status).toBe(200);
+    expect((await b.req('PUT', '/me/profile/mode', { mode: 'private' })).status).toBe(200);
+    expect((await b.req('POST', '/me/profile/cover/shuffle')).status).toBe(200);
+    expect((await b.req('GET', '/me/export')).status).toBe(200);
+    const other = new Browser('198.18.0.11');
+    await other.signIn(email);
+    expect((await other.req('POST', '/auth/sign-out-everywhere')).status).toBe(200);
+    const again = new Browser('198.18.0.12');
+    await again.signIn(email);
+    expect((await again.req('POST', '/auth/sign-out')).status).toBe(200);
+
+    const rows = await rowsFor(uid);
+    const count = (a: string) => rows.filter((r) => r.action === a).length;
+    for (const a of ['profile.publish', 'profile.update', 'profile.mode', 'profile.cover', 'user.export', 'session.revoke_all', 'session.revoke']) expect(count(a), a).toBe(1);
+    expect(rows.find((r) => r.action === 'profile.update')!.meta).toEqual({ fields: ['headline', 'visibility'] });
+    expect(rows.find((r) => r.action === 'session.revoke_all')!.meta).toEqual({ sessions: 2 });
+    const all = JSON.stringify(rows.map((r) => [r.subject, r.meta]));
+    for (const secret of [HEADLINE, email, 'Clara', 'Prague']) expect(all, secret).not.toContain(secret);
+  });
+
+  it('the last wrong code try is recorded once as a lockout, without the address', async () => {
+    const email = 'lockout-audit@example.com';
+    const b = new Browser('198.18.0.20');
+    const r = await b.req('POST', '/auth/otp/request', { email });
+    const wrong = r.body.devCode === '111111' ? '222222' : '111111';
+    for (let i = 0; i < 6; i++) await b.req('POST', '/auth/otp/verify', { email, code: wrong, acceptTerms: true, ageConfirmed: true });
+    const rows = await db.select().from(auditLog).where(eq(auditLog.action, 'otp.lockout'));
+    const mine = rows.filter((x) => x.ip === '198.18.0.20');
+    expect(mine).toHaveLength(1);
+    expect(mine[0]!.subject).toMatch(/^email:[0-9a-f]{24}$/);
+    expect(JSON.stringify(mine[0])).not.toContain(email);
+  });
+
+  it('if the audit row cannot be written, the change itself is rolled back', async () => {
+    const b = new Browser('198.18.0.30');
+    await b.signIn('audit-rollback@example.com');
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link' });
+    await db.execute(sql`alter table audit_log add constraint audit_test_block check (action <> 'profile.mode') not valid`);
+    try {
+      const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const r = await b.req('PUT', '/me/profile/mode', { mode: 'private' });
+      quiet.mockRestore();
+      expect(r.status).toBe(500);
+      expect((await b.req('GET', '/me')).body.profile.mode).toBe('link');
+    } finally {
+      await db.execute(sql`alter table audit_log drop constraint audit_test_block`);
+    }
   });
 });

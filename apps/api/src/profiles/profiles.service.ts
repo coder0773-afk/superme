@@ -17,6 +17,18 @@ type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 /** Thrown inside a savepoint to undo one handle attempt (createProfile). */
 class HandleTaken extends Error {}
 
+/** JSON with object keys sorted: Postgres jsonb returns keys in its own order, which must not count as a change. */
+const canonical = (v: unknown): string => JSON.stringify(v, (_k, x: unknown) =>
+  x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : x);
+
+/** Names of the content fields (and "visibility") an edit changed: for the audit trail, never the values (SM-042). */
+function changedFields(before: ProfileRow, content: ProfileContent, visibility: Visibility): string[] {
+  const keys = Object.keys(content) as (keyof ProfileContent)[];
+  const fields: string[] = keys.filter((k) => canonical(before.content[k]) !== canonical(content[k]));
+  if (canonical(before.visibility) !== canonical(visibility)) fields.push('visibility');
+  return fields.sort();
+}
+
 @Injectable()
 export class ProfilesService {
   constructor(@Inject(DB) private readonly db: Db, @Inject(QUEUES) private readonly queues: Queues, private readonly audit: AuditService) {}
@@ -95,9 +107,9 @@ export class ProfilesService {
       p = (await tx.update(profiles).set({ publishedVersionId: v.id, publishedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
       await tx.delete(drafts).where(eq(drafts.id, draftId));
       await recordPurge(tx, [p.handle], true);
+      await this.audit.recordIn(tx, 'profile.publish', { actor: userId, subject: p.id, meta: { from: 'draft', mode } });
       return p;
     });
-    await this.audit.record('profile.publish', { actor: userId, subject: row.id, meta: { from: 'draft', mode } });
     await this.nudgePurge();
     return this.dto(row);
   }
@@ -115,6 +127,8 @@ export class ProfilesService {
         r = (await tx.update(profiles).set({ publishedVersionId: v.id, publishedAt: new Date() }).where(eq(profiles.id, r.id)).returning())[0]!;
       }
       await recordPurge(tx, [r.handle], false);
+      // Field names only, never values (SM-042).
+      await this.audit.recordIn(tx, 'profile.update', { actor: userId, subject: p.id, meta: { fields: changedFields(p, content, visibility) } });
       return r;
     });
     await this.nudgePurge();
@@ -127,9 +141,9 @@ export class ProfilesService {
     const row = await this.db.transaction(async (tx) => {
       const r = (await tx.update(profiles).set({ mode, updatedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
       await recordPurge(tx, [r.handle], true);
+      await this.audit.recordIn(tx, 'profile.mode', { actor: userId, subject: p.id, meta: { from: p.mode, to: mode } });
       return r;
     });
-    await this.audit.record('profile.mode', { actor: userId, subject: p.id, meta: { from: p.mode, to: mode } });
     await this.nudgePurge();
     return this.dto(row);
   }
@@ -140,6 +154,7 @@ export class ProfilesService {
     const row = await this.db.transaction(async (tx) => {
       const r = (await tx.update(profiles).set({ coverSeed: (p.coverSeed + 1 + Math.floor(Math.random() * 97)) % 100000, updatedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
       await recordPurge(tx, [r.handle], false);
+      await this.audit.recordIn(tx, 'profile.cover', { actor: userId, subject: p.id });
       return r;
     });
     await this.nudgePurge();
@@ -205,8 +220,9 @@ export class ProfilesService {
     return rows.map((r) => ({ handle: r.handle, updatedAt: (r.updatedAt ?? new Date()).toISOString() }));
   }
 
-  /** DPDP: everything we hold about the person, as JSON. */
-  async export(userId: string) {
+  /** DPDP: everything we hold about the person, as JSON. Audited before anything is read (SM-042): no audit, no export. */
+  async export(userId: string, ip: string | null = null) {
+    await this.audit.recordIn(this.db, 'user.export', { actor: userId, ip });
     const u = (await this.db.select().from(users).where(eq(users.id, userId)).limit(1))[0];
     const p = await this.mine(userId);
     const versions = p ? await this.db.select().from(profileVersions).where(eq(profileVersions.profileId, p.id)).orderBy(desc(profileVersions.createdAt)) : [];
@@ -226,8 +242,8 @@ export class ProfilesService {
       await tx.delete(sessions).where(eq(sessions.userId, userId));
       await tx.update(users).set({ status: 'deleted', deletedAt: new Date(), email: `deleted+${userId}@deleted.invalid` }).where(eq(users.id, userId));
       if (p) await recordPurge(tx, [p.handle], true);
+      await this.audit.recordIn(tx, 'user.delete', { actor: userId, ip });
     });
-    await this.audit.record('user.delete', { actor: userId, ip });
     if (p) await this.nudgePurge();
   }
 }

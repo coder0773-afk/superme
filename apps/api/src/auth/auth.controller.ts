@@ -57,7 +57,7 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(AuthGuard)
   async signOut(@R() req: Req, @S({ passthrough: true }) res: Res) {
-    if (req.sessionId) await this.sessions.revoke(req.sessionId);
+    if (req.sessionId) await this.sessions.revoke(req.sessionId, req.user!.id, clientIp(req));
     clearSessionCookie(res);
     return { ok: true };
   }
@@ -66,7 +66,7 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @UseGuards(AuthGuard)
   async signOutAll(@R() req: Req, @S({ passthrough: true }) res: Res) {
-    await this.sessions.revokeAll(req.user!.id);
+    await this.sessions.revokeAll(req.user!.id, clientIp(req));
     clearSessionCookie(res);
     return { ok: true };
   }

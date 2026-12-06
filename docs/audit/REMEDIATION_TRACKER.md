@@ -72,7 +72,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-027 | Low | Fixed — Pending Verification (mocked-model tests pass; one real-model call to confirm the schema is accepted; see fix log) | Strict nested tool schema; escape delimiter tags; cost per job | Injection and malformed-output tests (mocked model) | — | No |
 | SM-031 | Info | Open | Request and job correlation IDs; optional Sentry with scrubbing | Log line carries `request_id` end to end | — | No |
 | SM-039 | Med | Verified Fixed (locally; failover timing on staging, AWS #7; see fix log) | Finite Redis retries and `commandTimeout` for the API client (BullMQ keeps `null`); pg `connectionTimeoutMillis` and `statement_timeout`; Fastify `requestTimeout`; web fetch timeouts; bounded readiness probe | Redis or Postgres stopped gives 503 within N s on `otp/request` and `/health` | — | No |
-| SM-042 | Info | Open | Audit `profile.update`, `user.export`, session revocations and `otp.lockout`; write security events inside the transaction | One audit row per action, with no content values | SM-033 | No |
+| SM-042 | Info | Verified Fixed (locally; retention still follows SM-033; see fix log) | Audit `profile.update`, `user.export`, session revocations and `otp.lockout`; write security events inside the transaction | One audit row per action, with no content values | SM-033 | No |
 
 ### Phase F — Performance (measure first; see PERFORMANCE_REPORT §5)
 
@@ -673,3 +673,30 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - With the original service, schema and migrations (no `0002`; temporary `git show HEAD:` copies, restored), all **4 tests fail**: two real 500s, an updatable version row, and an expired draft that published.
   - Dev database migrated. Playwright **4/4** against the migrated stack, with no API errors logged.
 - **Remaining risk:** `profiles.handle` and `handles` still overlap. They are kept consistent in one transaction, but no constraint links them. A composite constraint would need a data review first.
+
+### SM-042 — Audit trail covers only 4 kinds of action (2026-12-07) — Verified Fixed (locally)
+
+- **Root cause:** only sign-up/sign-in, publish, mode and delete were audited, all best effort after the change had committed.
+- **Change:**
+  1. **`AuditService.recordIn(tx, …)`** writes inside the caller's transaction: no audit row, no change. `record(…)` stays best effort.
+  2. **New events:**
+     - `profile.update`: changed field **names** only, compared key-order-independently because Postgres `jsonb` reorders keys;
+     - `profile.cover`;
+     - `user.export`, written before the export is read, so no audit means no export;
+     - `session.revoke` and `session.revoke_all` (with the number of sessions ended);
+     - `otp.lockout`: once, on the try that uses up the last attempt. The address is identified by a keyed hash (`email:` plus 24 hex digits of an HMAC), never stored.
+  3. **Moved into their transactions:** `profile.publish`, `profile.mode`, `user.delete`, plus the new `profile.update`, `profile.cover` and session events. Sign-in and sign-up stay best effort.
+- **Product behaviour:** if the audit table can't be written, edits, mode changes, publishing, deletion, export and sign-out now fail instead of going through unrecorded. With a healthy database this changes nothing.
+- **Files changed:** `apps/api/src/infra/audit.service.ts`, `profiles/profiles.service.ts`, `profiles/profiles.controller.ts`, `auth/session.service.ts`, `auth/auth.controller.ts`, `auth/otp.service.ts`; `apps/api/test/api.test.ts` (3 tests).
+- **Migration and infrastructure:** none; `audit_log` already exists.
+- **Regression tests:**
+  - **One user's full journey:** publish, edit (headline plus visibility), mode, cover, export, sign-out-everywhere from a second browser and sign-out from a third. Each leaves exactly one row:
+    - `profile.update` records `{ fields: ['headline', 'visibility'] }`;
+    - `session.revoke_all` records `{ sessions: 2 }`;
+    - no row contains the headline text, the email address or story words.
+  - Six wrong tries record exactly one `otp.lockout` whose subject is a hash, not the address.
+  - With a test-only `CHECK` constraint blocking `profile.mode` audit rows, the mode change returns 500 and the profile's mode is unchanged (rolled back).
+- **Commands run and results:**
+  - `apps/api` `vitest run`: **76/76**.
+  - With the original six files (temporary `git show HEAD:` copies, restored), all **3 tests fail**.
+- **Remaining risk:** `audit_log` has no retention or size bound yet. That needs the retention decision in SM-033 and the batched cleanup in SM-037.

@@ -668,7 +668,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-042 — Audit trail covers only 4 kinds of action (Informational)
 
-- **Status:** Confirmed.
+- **Status:** Confirmed, and by test on the unfixed code: edits, cover changes, exports, sign-outs and lockouts left no audit row, and an audit failure did not stop the change. **Remediation: Verified Fixed (locally)**: those actions are audited (names, not values), and security-relevant audit rows are written in the same transaction as the change. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `audit.record` is called only for `user.signup`/`user.signin` (`auth.service.ts:48`), `profile.publish` (`profiles.service.ts:70`), `profile.mode` (`:97`) and `user.delete` (`:163`).
   - These are **not** audited:
