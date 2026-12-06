@@ -10,6 +10,7 @@ import { apiError, notFound } from '../common/errors.js';
 import { AuditService } from '../infra/audit.service.js';
 import type { Queues } from '../infra/queues.js';
 import { DB, QUEUES } from '../infra/tokens.js';
+import { recordPurge } from '../jobs/purge.js';
 
 type ProfileRow = typeof profiles.$inferSelect;
 
@@ -33,8 +34,17 @@ export class ProfilesService {
     return { user, profile: p ? this.dto(p) : null };
   }
 
-  private async revalidate(handlesToPurge: string[], sitemap = true) {
-    await this.queues.revalidate.add('purge', { handles: handlesToPurge, sitemap });
+  /**
+   * Wakes the worker to carry out recorded purges now. Best effort: the purge itself was written to the outbox in
+   * the same transaction as the change (SM-002), and the worker also drains it on a timer, so a Redis outage here
+   * must not fail a request whose change has already committed.
+   */
+  private async nudgePurge() {
+    try {
+      await this.queues.revalidate.add('drain', {}, { removeOnComplete: true, removeOnFail: 100 });
+    } catch (e) {
+      console.error(JSON.stringify({ msg: 'purge.nudge_failed', err: (e as Error).message }));
+    }
   }
 
   /** Free handles are name-based with a random suffix; retried on the rare collision. */
@@ -66,10 +76,11 @@ export class ProfilesService {
       const v = (await tx.insert(profileVersions).values({ profileId: p.id, content: p.content, visibility: p.visibility, source: 'draft' }).returning())[0]!;
       p = (await tx.update(profiles).set({ publishedVersionId: v.id, publishedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
       await tx.delete(drafts).where(eq(drafts.id, draftId));
+      await recordPurge(tx, [p.handle], true);
       return p;
     });
     await this.audit.record('profile.publish', { actor: userId, subject: row.id, meta: { from: 'draft', mode } });
-    await this.revalidate([row.handle]);
+    await this.nudgePurge();
     return this.dto(row);
   }
 
@@ -85,26 +96,35 @@ export class ProfilesService {
         const v = (await tx.insert(profileVersions).values({ profileId: r.id, content, visibility, source: 'edit' }).returning())[0]!;
         r = (await tx.update(profiles).set({ publishedVersionId: v.id, publishedAt: new Date() }).where(eq(profiles.id, r.id)).returning())[0]!;
       }
+      await recordPurge(tx, [r.handle], false);
       return r;
     });
-    await this.revalidate([row.handle], false);
+    await this.nudgePurge();
     return this.dto(row);
   }
 
   async setMode(userId: string, mode: PrivacyMode): Promise<MeDto['profile']> {
     const p = await this.mine(userId);
     if (!p) throw notFound('You don’t have a profile yet');
-    const row = (await this.db.update(profiles).set({ mode, updatedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
+    const row = await this.db.transaction(async (tx) => {
+      const r = (await tx.update(profiles).set({ mode, updatedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
+      await recordPurge(tx, [r.handle], true);
+      return r;
+    });
     await this.audit.record('profile.mode', { actor: userId, subject: p.id, meta: { from: p.mode, to: mode } });
-    await this.revalidate([row.handle]);
+    await this.nudgePurge();
     return this.dto(row);
   }
 
   async shuffleCover(userId: string): Promise<MeDto['profile']> {
     const p = await this.mine(userId);
     if (!p) throw notFound('You don’t have a profile yet');
-    const row = (await this.db.update(profiles).set({ coverSeed: (p.coverSeed + 1 + Math.floor(Math.random() * 97)) % 100000, updatedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
-    await this.revalidate([row.handle], false);
+    const row = await this.db.transaction(async (tx) => {
+      const r = (await tx.update(profiles).set({ coverSeed: (p.coverSeed + 1 + Math.floor(Math.random() * 97)) % 100000, updatedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
+      await recordPurge(tx, [r.handle], false);
+      return r;
+    });
+    await this.nudgePurge();
     return this.dto(row);
   }
 
@@ -187,8 +207,9 @@ export class ProfilesService {
       await tx.delete(drafts).where(eq(drafts.userId, userId));
       await tx.delete(sessions).where(eq(sessions.userId, userId));
       await tx.update(users).set({ status: 'deleted', deletedAt: new Date(), email: `deleted+${userId}@deleted.invalid` }).where(eq(users.id, userId));
+      if (p) await recordPurge(tx, [p.handle], true);
     });
     await this.audit.record('user.delete', { actor: userId, ip });
-    if (p) await this.revalidate([p.handle]);
+    if (p) await this.nudgePurge();
   }
 }

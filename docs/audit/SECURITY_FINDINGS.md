@@ -104,7 +104,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-002 — Privacy depends on asynchronous invalidation with no fail-safe or alert
 
 - **Severity:** High.
-- **Status:** Confirmed.
+- **Status:** Confirmed, and by test on the unfixed code: a Redis failure after the commit returned **500** and no purge was recorded. **Remediation: Fixed — Pending Verification.** A transactional purge outbox is drained by the worker until each purge succeeds, with a `purge.stuck` alarm. Local tests and a real-worker smoke test pass; the CloudFront invalidation and the alarm still need checking on staging. Since SM-001, privacy no longer depends on purges at all. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** worker, web, edge, monitoring.
 - **Evidence:**
   - `profiles.service.ts:35-37`: the `revalidate()` call is enqueued **after** the database commit. If Redis is down at that moment, the enqueue throws and the user gets a 500 even though the privacy change already committed. No purge is ever queued.

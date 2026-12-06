@@ -106,3 +106,18 @@ export const auditLog = pgTable('audit_log', {
   ip: inet('ip'),
   createdAt: createdAt()
 }, (t) => [index('audit_action_idx').on(t.action, t.createdAt)]);
+
+/**
+ * Transactional outbox for cache purges (SM-002). A row is written in the same transaction as the profile change
+ * that makes cached copies stale, so a purge can't be lost to a crash or a Redis outage after the commit. The worker
+ * claims due rows, purges, and deletes them; failures are retried with backoff until they succeed.
+ */
+export const purgeOutbox = pgTable('purge_outbox', {
+  id: id(),
+  handles: text('handles').array().notNull(),
+  sitemap: boolean('sitemap').notNull().default(false),
+  attempts: integer('attempts').notNull().default(0),
+  nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+  lastError: text('last_error'),
+  createdAt: createdAt()
+}, (t) => [index('purge_outbox_due_idx').on(t.nextAttemptAt)]);

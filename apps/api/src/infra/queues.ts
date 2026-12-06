@@ -5,7 +5,9 @@ export const QUEUE = { drafts: 'drafts', email: 'email', revalidate: 'revalidate
 
 export type DraftJob = { draftId: string; kind: 'generate' | 'refine'; instruction?: string };
 export type EmailJob = { to: string; template: 'otp' | 'welcome' | 'account-deleted'; data: Record<string, string> };
-export type RevalidateJob = { handles: string[]; sitemap?: boolean };
+/** 'drain' (no data) carries out due rows of purge_outbox (SM-002). 'purge' with handles is the pre-outbox format,
+ * still accepted so jobs queued by the previous version during a rollout are not lost. */
+export type RevalidateJob = { handles?: string[]; sitemap?: boolean };
 
 export interface Queues {
   drafts: Queue<DraftJob>;

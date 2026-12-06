@@ -64,3 +64,32 @@ resource "aws_cloudwatch_metric_alarm" "ai_budget" {
   alarm_actions       = [aws_sns_topic.alarms.arn]
   ok_actions          = [aws_sns_topic.alarms.arn]
 }
+
+# SM-002: a cache purge from the outbox has failed 5+ times in a row (the worker logs `purge.stuck` and keeps retrying
+# with backoff). Privacy does not depend on it (proxy.ts checks visibility on every request), but edits may be stale.
+resource "aws_cloudwatch_log_metric_filter" "purge_stuck" {
+  name           = "${local.name}-purge-stuck"
+  log_group_name = aws_cloudwatch_log_group.app["worker"].name
+  pattern        = "{ $.msg = \"purge.stuck\" }"
+  metric_transformation {
+    name          = "PurgeStuck"
+    namespace     = "SuperMe/${var.env}"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
+resource "aws_cloudwatch_metric_alarm" "purge_stuck" {
+  alarm_name          = "${local.name}-purge-stuck"
+  alarm_description   = "Cache purges keep failing (SM-002): check web /api/revalidate and CloudFront invalidation. Rows wait in purge_outbox."
+  namespace           = "SuperMe/${var.env}"
+  metric_name         = aws_cloudwatch_log_metric_filter.purge_stuck.metric_transformation[0].name
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alarms.arn]
+  ok_actions          = [aws_sns_topic.alarms.arn]
+}

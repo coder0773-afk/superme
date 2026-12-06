@@ -7,6 +7,7 @@ import { config } from './config.js';
 import { AiGateway } from './ai/ai-gateway.js';
 import { RedisAiBudget } from './ai/ai-budget.js';
 import { runDraft as runDraftJob } from './jobs/drafts.js';
+import { drainPurgeOutbox, type Purge } from './jobs/purge.js';
 import { sendEmail } from './jobs/email.js';
 import { QUEUE, createQueues, DraftJob, EmailJob, RevalidateJob } from './infra/queues.js';
 import { initSentry } from './sentry.js';
@@ -26,24 +27,30 @@ const ai = new AiGateway(
 console.log(`worker starting (ai=${ai.mode}, daily model-call budget=${c.AI_DAILY_CALL_BUDGET})`);
 
 let cf: CloudFrontClient | undefined;
-async function runRevalidate(job: Job<RevalidateJob>) {
-  if (!c.REVALIDATE_SECRET) return 'skipped';
-  const tags = [...job.data.handles.map((h) => `profile:${h}`), ...(job.data.sitemap ? ['sitemap'] : [])];
+/** One purge: the web tier's cache, then the CDN's copy. Throws on failure so the outbox retries it. */
+async function purgeNow(p: Purge, ref: string) {
+  if (!c.REVALIDATE_SECRET) return; // development only: production config refuses to start without it
+  const tags = [...p.handles.map((h) => `profile:${h}`), ...(p.sitemap ? ['sitemap'] : [])];
   const r = await fetch(`${c.WEB_INTERNAL_URL}/api/revalidate`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-revalidate-secret': c.REVALIDATE_SECRET },
-    body: JSON.stringify({ tags, paths: job.data.handles.map((h) => `/${h}`) }), signal: AbortSignal.timeout(10_000)
+    body: JSON.stringify({ tags, paths: p.handles.map((h) => `/${h}`) }), signal: AbortSignal.timeout(10_000)
   });
   if (!r.ok) throw new Error(`revalidate failed: ${r.status}`);
   // The CDN holds its own copy: drop it too, so a profile made private disappears from the edge within a minute.
-  if (c.CLOUDFRONT_DISTRIBUTION_ID && job.data.handles.length) {
+  if (c.CLOUDFRONT_DISTRIBUTION_ID && p.handles.length) {
     cf ??= new CloudFrontClient({ region: 'us-east-1' });
-    const items = [...job.data.handles.flatMap((h) => [`/${h}`, `/${h}/*`]), ...(job.data.sitemap ? ['/sitemap.xml'] : [])];
+    const items = [...p.handles.flatMap((h) => [`/${h}`, `/${h}/*`]), ...(p.sitemap ? ['/sitemap.xml'] : [])];
     await cf.send(new CreateInvalidationCommand({
       DistributionId: c.CLOUDFRONT_DISTRIBUTION_ID,
-      InvalidationBatch: { CallerReference: `${job.id}-${Date.now()}`, Paths: { Quantity: items.length, Items: items } }
+      InvalidationBatch: { CallerReference: ref, Paths: { Quantity: items.length, Items: items } }
     }));
   }
-  return 'ok';
+}
+
+async function runRevalidate(job: Job<RevalidateJob>) {
+  // Legacy job from the previous version (queued before this deploy): purge directly, retried by BullMQ.
+  if (job.name === 'purge' && job.data.handles?.length) { await purgeNow({ handles: job.data.handles, sitemap: !!job.data.sitemap }, `job-${job.id}-${job.attemptsMade}`); return 'legacy'; }
+  return drainPurgeOutbox(db, purgeNow);
 }
 
 async function runMaintenance() {
@@ -63,6 +70,8 @@ for (const w of workers) w.on('failed', (job, err) => console.error(JSON.stringi
 
 const queues = createQueues(connection);
 await queues.maintenance.upsertJobScheduler('hourly-cleanup', { every: 3600_000 }, { name: 'cleanup' });
+// Safety net for the purge outbox (SM-002): drains even when the API's post-commit nudge was lost.
+await queues.revalidate.upsertJobScheduler('purge-drain', { every: 15_000 }, { name: 'drain', data: {}, opts: { removeOnComplete: true, removeOnFail: 100 } });
 
 const shutdown = async () => {
   console.log('worker shutting down');
