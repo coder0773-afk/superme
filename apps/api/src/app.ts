@@ -8,6 +8,25 @@ import type { FastifyReply } from 'fastify';
 import { AppModule } from './app.module.js';
 import { config } from './config.js';
 
+/** Postgres SQLSTATEs that mean "cancelled or the server is going away", not a bug in the query. */
+const PG_UNAVAILABLE = new Set(['57014', '57P01', '57P02', '57P03', '53300', '08000', '08001', '08003', '08006']);
+const UNAVAILABLE_MESSAGES = [
+  'Command timed out', 'Connection is closed', 'Reached the max retries per request limit', // ioredis
+  'timeout exceeded when trying to connect', 'Connection terminated' // pg
+];
+
+/** True when the error comes from Redis or Postgres being unreachable or too slow (SM-039). Follows `cause` chains,
+ * because drizzle wraps driver errors. */
+export function dependencyDown(e: unknown): boolean {
+  for (let x = e, depth = 0; x && depth < 5; x = (x as { cause?: unknown }).cause, depth++) {
+    const err = x as { name?: string; code?: string; message?: string };
+    if (err.name === 'MaxRetriesPerRequestError') return true;
+    if (err.code && (PG_UNAVAILABLE.has(err.code) || ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EHOSTUNREACH'].includes(err.code))) return true;
+    if (typeof err.message === 'string' && UNAVAILABLE_MESSAGES.some((m) => err.message!.includes(m))) return true;
+  }
+  return false;
+}
+
 /** Every error leaves as { error: { code, message } } and never leaks internals. */
 @Catch()
 class ErrorFilter implements ExceptionFilter {
@@ -26,6 +45,11 @@ class ErrorFilter implements ExceptionFilter {
       }
       return res.status(status).send(normalised);
     }
+    if (dependencyDown(e)) {
+      // Expected during a Redis or Postgres outage or failover: a short, retryable answer (SM-039).
+      this.log.warn(`dependency unavailable: ${(e as Error).message}`);
+      return res.status(503).header('Retry-After', '5').send({ error: { code: 'unavailable', message: 'We’re having trouble right now. Please try again in a moment.' } });
+    }
     this.log.error(e instanceof Error ? e.stack ?? e.message : String(e));
     return res.status(500).send({ error: { code: 'internal', message: 'Something went wrong on our side. Please try again.' } });
   }
@@ -38,6 +62,9 @@ export async function createApp(): Promise<NestFastifyApplication> {
     // See common/request.ts `clientIp` for the header the web tier sets instead.
     trustProxy: false,
     bodyLimit: 64 * 1024,
+    // Upper bound for receiving a whole request (SM-039). Handlers themselves are bounded by the Redis and Postgres
+    // timeouts in infra.module.ts.
+    requestTimeout: 30_000,
     logger: c.NODE_ENV === 'test' ? false : { level: c.NODE_ENV === 'production' ? 'info' : 'warn', redact: ['req.headers.cookie', 'req.headers.authorization'] }
   });
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, adapter, { logger: c.NODE_ENV === 'test' ? ['error'] : undefined });

@@ -620,7 +620,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-039 — No timeouts on Redis, Postgres or HTTP in the API (Medium)
 
-- **Status:** Confirmed in configuration. The hang behaviour at runtime is Potential and must be shown by a test.
+- **Status:** Confirmed in configuration, and by test on the unfixed code: with Redis or Postgres stopped or hanging, `/health` and `otp/request` did not answer within 9 s, and a stopped database gave 500. **Remediation: Verified Fixed (locally)**: bounded Redis and Postgres waits, a statement timeout, a request timeout, a bounded readiness probe and 503 `unavailable` for outages. `apps/api/test/dependency-timeouts.test.ts` passes 6/6. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** `apps/api/src/infra/infra.module.ts:17`, `packages/db/src/client.ts`, `apps/api/src/app.ts`, `apps/web/lib/server-api.ts`.
 - **Evidence:**
   - The API's Redis client uses `maxRetriesPerRequest: null` (`infra.module.ts:17`). That setting is required only for BullMQ **Worker** connections. With it, every command (rate limits, OTP, `PING` in `/health`) waits forever while Redis is unreachable, instead of failing.

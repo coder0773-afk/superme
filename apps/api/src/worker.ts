@@ -19,7 +19,8 @@ import { initSentry } from './sentry.js';
 await initSentry('worker');
 const c = config();
 const connection = new Redis(c.REDIS_URL, { maxRetriesPerRequest: null });
-const { db, pool } = createDb(c.DATABASE_URL, 5);
+// Bounded waits (SM-039); longer than the API's, for batch housekeeping.
+const { db, pool } = createDb(c.DATABASE_URL, 5, { statementMs: 30_000 });
 const ai = new AiGateway(
   { apiKey: c.ANTHROPIC_API_KEY, model: c.AI_MODEL, timeoutMs: c.AI_TIMEOUT_MS },
   { budget: new RedisAiBudget(connection, c.AI_DAILY_CALL_BUDGET) }

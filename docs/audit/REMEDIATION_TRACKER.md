@@ -71,7 +71,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-023 | Low | Open — Approval (Terraform) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
 | SM-027 | Low | Open | Strict nested tool schema; escape delimiter tags; cost per job | Injection and malformed-output tests (mocked model) | — | No |
 | SM-031 | Info | Open | Request and job correlation IDs; optional Sentry with scrubbing | Log line carries `request_id` end to end | — | No |
-| SM-039 | Med | Open | Finite Redis retries and `commandTimeout` for the API client (BullMQ keeps `null`); pg `connectionTimeoutMillis` and `statement_timeout`; Fastify `requestTimeout`; web fetch timeouts; bounded readiness probe | Redis or Postgres stopped gives 503 within N s on `otp/request` and `/health` | — | No |
+| SM-039 | Med | Verified Fixed (locally; failover timing on staging, AWS #7; see fix log) | Finite Redis retries and `commandTimeout` for the API client (BullMQ keeps `null`); pg `connectionTimeoutMillis` and `statement_timeout`; Fastify `requestTimeout`; web fetch timeouts; bounded readiness probe | Redis or Postgres stopped gives 503 within N s on `otp/request` and `/health` | — | No |
 | SM-042 | Info | Open | Audit `profile.update`, `user.export`, session revocations and `otp.lockout`; write security events inside the transaction | One audit row per action, with no content values | SM-033 | No |
 
 ### Phase F — Performance (measure first; see PERFORMANCE_REPORT §5)
@@ -401,3 +401,35 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - The recipient address is still in the job while it waits, because it is needed to send it.
   - Rotating `COOKIE_SECRET` makes codes queued at that moment undeliverable; the user just asks for a new one. Rotation is covered by SM-021.
   - Old jobs already in a deployed Redis keep their plain codes until they age out. Those codes expire after 10 minutes.
+
+### SM-039 — No timeouts on Redis, Postgres or HTTP in the API (2026-12-06) — Verified Fixed (locally)
+
+- **Root cause:**
+  - The API's Redis client used `maxRetriesPerRequest: null`, a setting only BullMQ's blocking worker connection needs, so every command waited for Redis to come back.
+  - The pg pool had no connection timeout and no `statement_timeout`.
+  - The readiness probe waited on both dependencies without a bound.
+  - Outage errors surfaced as 500 `internal`.
+- **Change:**
+  1. **Redis:** the API client (`infra.module.ts` `API_REDIS_OPTIONS`) gives up after 2 retries, with a 2 s command timeout and a 5 s connect timeout. The worker's BullMQ connection keeps `null`.
+  2. **Postgres:** `createDb` takes optional timeouts. Every pool waits at most 5 s for a connection. `statement_timeout` is 10 s in the API and 30 s in the worker. Migrations and the seed script keep no statement timeout.
+  3. **Fastify:** `requestTimeout` is 30 s.
+  4. **Readiness:** `/health` bounds each check to 2 s.
+  5. **Errors:** `dependencyDown()` in `app.ts` recognises Redis and Postgres outage errors, following drizzle's `cause` chain. They now return **503** `unavailable` with `Retry-After: 5` and a warning log, instead of 500 with a stack trace. Other errors are unchanged.
+  6. **Web:** the server-side fetches already had `AbortSignal.timeout` (added with SM-001); no change.
+- **Files changed:** `packages/db/src/client.ts`, `apps/api/src/infra/infra.module.ts`, `app.ts`, `health.controller.ts`, `worker.ts`; new test `apps/api/test/dependency-timeouts.test.ts`.
+- **Migration and infrastructure:** none.
+- **API contract:** outage responses change from 500 `internal` to 503 `unavailable`. The web client already shows the `message` of any error.
+- **Regression tests** (6). A closed port stands for a stopped service; a TCP server that accepts and never replies stands for a hung one or a failover.
+  - Redis refused: `/health` 503 in under 4 s, `otp/request` 503 `unavailable`.
+  - Redis hanging: the same.
+  - Postgres hanging: `/health` 503 in under 4 s, a profile read 503 in under 8 s.
+  - Postgres refused: 503, not 500.
+  - `pg_sleep` past the statement timeout is cancelled.
+  - Constraint errors and bugs are not classed as outages.
+- **Commands run and results:**
+  - `pnpm -r typecheck`: pass. `apps/api` `vitest run`: **52/52** (7 files).
+  - With the original four files (temporary `git show HEAD:` copies, restored and rebuilt): **6/6 fail**. The requests were still open after 9 s, and a stopped database gave 500.
+- **Remaining risk:**
+  - Real ElastiCache and RDS failover timings still need checking on staging (AWS checklist #7).
+  - 10 s is a guess at a safe statement ceiling. Revisit it with real query timings (SM-036).
+  - Requests in flight during a blip fail with 503 rather than waiting. That is intended.
