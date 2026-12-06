@@ -48,7 +48,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
 | SM-008 | Med | Fixed — Pending Verification (validation and public filter verified locally; CSP tightening still open; see fix log) | URL, email and phone refinements in `ProfileContentSchema`; reject client `photo`; plan CSP tightening (report-only first) | Unit: bad schemes rejected; API: 400 on `PUT /me/profile` and `/drafts/:id`; e2e: rendered `href` values are safe | — | No |
-| SM-009 | Med | Open — Approval (product) | Stop auto-publishing the account email, or make it an explicit opt-in | Publish with no contact email gives an empty public email | — | No |
+| SM-009 | Med | Verified Fixed (locally; owner chose opt-in, 2026-12-07; see fix log) | Stop auto-publishing the account email, or make it an explicit opt-in | Publish with no contact email gives an empty public email | — | No |
 | SM-010 | Med | Verified Fixed (locally; see fix log) | Check the code before the consent check; identical responses for known and unknown emails | Same status and code for both | SM-003 | No |
 | SM-011 | Med | Open — Approval (product) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
 | SM-025 | Low | Verified Fixed (locally; migration 0002 to run on staging first; see fix log) | Forward migration: FK on `published_version_id`, trigger blocking version `UPDATE`; conflict-safe handle and profile inserts | Concurrent publish gives 200 or 409, never 500; version `UPDATE` raises | P-3 | No |
@@ -763,3 +763,21 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
     - the information step exits 0 in both cases.
   - A first attempt at this check was invalid: without `packageManager`, corepack picked a pnpm version that failed to start, and both cases "failed" for that reason. Repeated with the version pinned (results above).
 - **Remaining for SM-028:** ESLint, `terraform fmt -check`/`validate`, tfsec or checkov, Trivy. After the first GitHub run, mark `audit` as a required check in branch protection.
+
+### SM-009 — Account email auto-published on the public profile (2026-12-07) — Verified Fixed (locally)
+
+- **Owner decision (2026-12-07):** opt-in, hidden by default.
+- **Root cause:** `publishFromDraft` filled an empty contact email with the verified sign-in email, and `visibility.email` defaults to shown, so the sign-in address became public without the user choosing it.
+- **Change:**
+  - `POST /me/profile/publish` takes an optional `showAccountEmail` (default `false`). The controller passes the sign-in email to `publishFromDraft` only when it is `true`.
+  - `publishFromDraft`'s `contactEmail` defaults to `''`; it still only fills an **empty** email, so an address the user wrote is never replaced.
+  - Publish step (`create-flow.tsx`): when the draft has no email, an unticked checkbox, "Show my sign-in email (…) on my profile so people can contact me". The preview shows the email only when ticked.
+- **Compatibility:** existing published profiles are unchanged. A client that does not send the field (the previous web build during a rollout) now publishes without the sign-in email, which is the safe direction. API contract: one new optional field.
+- **Files changed:** `apps/api/src/profiles/profiles.controller.ts`, `profiles.service.ts`; `apps/web/app/create/create-flow.tsx`; `apps/api/test/api.test.ts` (3 tests).
+- **Migration and infrastructure:** none.
+- **Regression tests:**
+  - A draft with no email, published without the field or with `false`: stored and public contact email are empty.
+  - With `showAccountEmail: true`: the sign-in email is stored and shown.
+  - A draft with its own email, published with `true`: its own email is kept.
+- **Commands run and results:** `apps/api` and `apps/web` `tsc --noEmit` clean; the 3 tests pass. With the original controller and service (temporary `git show HEAD:` copies, restored), the first test **fails** (the sign-in email was published); the other two describe unchanged behaviour and pass on both.
+- **Remaining risk:** none known for new publishes. Profiles published before this change may already show the sign-in email; users can hide it in the editor. Notifying them is a product choice.

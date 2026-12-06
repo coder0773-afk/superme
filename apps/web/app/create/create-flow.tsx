@@ -44,6 +44,8 @@ export function CreateFlow() {
   const [err, setErr] = useState('');
   const [refineText, setRefineText] = useState('');
   const [mode, setMode] = useState<PrivacyMode>('link');
+  // The sign-in email goes on the profile only if the user ticks this (SM-009).
+  const [showAccountEmail, setShowAccountEmail] = useState(false);
   const [speechOk, setSpeechOk] = useState(false);
   const [listening, setListening] = useState(false);
   const stopped = useRef(false);
@@ -114,7 +116,7 @@ export function CreateFlow() {
     if (!draft) return;
     setErr(''); setBusy('publish');
     try {
-      const p = await api<{ handle: string }>('/me/profile/publish', { method: 'POST', body: { draftId: draft.id, mode } });
+      const p = await api<{ handle: string }>('/me/profile/publish', { method: 'POST', body: { draftId: draft.id, mode, showAccountEmail: showAccountEmail && !draft.content?.contact.email } });
       localStorage.removeItem(KEY);
       router.push(mode === 'private' ? '/dashboard?published=1' : `/${p.handle}?published=1`);
     } catch (e) { setErr((e as ApiError).message); setBusy(false); }
@@ -208,7 +210,7 @@ export function CreateFlow() {
         <div className="onb-head"><h1>Here’s your draft{c.name ? ', ' + firstName(c.name) : ''}</h1><p>Read it through. Want something changed? Just say it in your own words.</p></div>
         <div className="review-grid mt-24">
           <div className="preview-frame"><div className="bar"><span className="dots"><i /><i /><i /></span><span className="url">{SITE_HOST}/{previewId}-····</span></div>
-            <div className="inner" id="draft-preview"><ProfileView id={previewId} content={c} coverSeed={0} preview /></div></div>
+            <div className="inner" id="draft-preview"><ProfileView id={previewId} content={showAccountEmail && !c.contact.email && me.user?.email ? { ...c, contact: { ...c.contact, email: me.user.email } } : c} coverSeed={0} preview /></div></div>
           <aside className="stack">
             <div className="card"><div className="card-title"><MessageSquareText /> Change anything</div><p className="small muted mt-8">Tell us what to add, remove or reword.</p>
               <textarea id="refine" className="textarea mt-16" rows={4} maxLength={1500} value={refineText} onChange={(e) => setRefineText(e.target.value)} placeholder="e.g. Add that I speak French and German. Make the headline more fun. Remove my phone number." />
@@ -255,10 +257,14 @@ export function CreateFlow() {
           <div className="vis-list mt-8" role="radiogroup">{levels.map(([v, I, t, d]) => (
             <label className={`radio-card ${mode === v ? 'active' : ''}`} key={v}><input type="radio" name="lvl" value={v} checked={mode === v} onChange={() => setMode(v)} /><span><span className="t"><I /> {t}</span><br /><span className="d">{d}</span></span></label>
           ))}</div></div>
+        {!c.contact.email && me.user?.email && (
+          <label className="consent mt-16"><input type="checkbox" checked={showAccountEmail} onChange={(e) => setShowAccountEmail(e.target.checked)} />
+            <span>Show my sign-in email (<b>{me.user.email}</b>) on my profile so people can contact me</span></label>
+        )}
         <p className="small muted mt-16">Your link will look like <b>{SITE_HOST}/{previewId}-4k2q</b>. You can hide your location, contact details or any section later.</p>
         <ErrBox />
       </div>
-      <div className="card pad-lg"><span className="label">Preview</span><div className="preview-frame mt-8"><div className="inner"><ProfileView id={previewId} content={c} coverSeed={0} preview /></div></div></div>
+      <div className="card pad-lg"><span className="label">Preview</span><div className="preview-frame mt-8"><div className="inner"><ProfileView id={previewId} content={showAccountEmail && !c.contact.email && me.user?.email ? { ...c, contact: { ...c.contact, email: me.user.email } } : c} coverSeed={0} preview /></div></div></div>
       </div>
       <Dock onNext={publish} label={busy === 'publish' ? 'Publishing…' : 'Publish my identity'} back="review" />
     </div></div>

@@ -88,8 +88,12 @@ export class ProfilesService {
     throw apiError(HttpStatus.SERVICE_UNAVAILABLE, 'handle_alloc', 'Couldn’t create your link. Please try again.');
   }
 
-  /** First publish (or a fresh start from a new story): create or replace the profile from a claimed draft. */
-  async publishFromDraft(userId: string, draftId: string, mode: PrivacyMode, contactEmail: string): Promise<MeDto['profile']> {
+  /**
+   * First publish (or a fresh start from a new story): create or replace the profile from a claimed draft.
+   * `contactEmail` fills the profile's contact email only when the draft has none; pass '' unless the user opted in
+   * to showing their sign-in email (SM-009).
+   */
+  async publishFromDraft(userId: string, draftId: string, mode: PrivacyMode, contactEmail = ''): Promise<MeDto['profile']> {
     // An expired draft can't be published, even in the window before the hourly cleanup deletes it (SM-025).
     const d = (await this.db.select().from(drafts)
       .where(and(eq(drafts.id, draftId), eq(drafts.userId, userId), gt(drafts.expiresAt, new Date()))).limit(1))[0];

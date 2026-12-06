@@ -7,7 +7,8 @@ import { clientIp, Req, Res } from '../common/request.js';
 import { ZodPipe } from '../common/zod.pipe.js';
 import { ProfilesService } from './profiles.service.js';
 
-const PublishBody = z.object({ draftId: z.string().uuid(), mode: PrivacyModeSchema });
+// showAccountEmail: put the verified sign-in email on the profile when the draft has none. Opt-in (SM-009).
+const PublishBody = z.object({ draftId: z.string().uuid(), mode: PrivacyModeSchema, showAccountEmail: z.boolean().default(false) });
 
 @Controller('me')
 @UseGuards(AuthGuard)
@@ -21,7 +22,7 @@ export class MeController {
   @Post('profile/publish')
   @HttpCode(HttpStatus.OK)
   publish(@Body(new ZodPipe(PublishBody)) b: z.infer<typeof PublishBody>, @R() req: Req) {
-    return this.profiles.publishFromDraft(req.user!.id, b.draftId, b.mode, req.user!.email);
+    return this.profiles.publishFromDraft(req.user!.id, b.draftId, b.mode, b.showAccountEmail ? req.user!.email : '');
   }
 
   @Put('profile')

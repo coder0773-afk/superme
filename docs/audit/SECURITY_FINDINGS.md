@@ -276,7 +276,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-009 — Account email auto-published on the public profile
 
 - **Severity:** Medium. Privacy by default.
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Verified Fixed (locally).** The owner chose an explicit opt-in (2026-12-07): the sign-in email goes on the profile only if the user ticks a box on the publish step. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `profiles.service.ts:54`: `contact.email = d.content.contact.email || contactEmail`, where `contactEmail` is the verified sign-in email.
   - `VisibilitySchema.email` defaults to `true` (`schema.ts:49`).

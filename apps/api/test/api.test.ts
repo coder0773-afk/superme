@@ -534,3 +534,42 @@ describe('request correlation id (SM-031)', () => {
     await j.remove();
   });
 });
+
+describe('sign-in email on the profile is opt-in (SM-009)', () => {
+  const NO_EMAIL_STORY = 'Hi, I’m Tomas Berg, a ceramicist in Oslo. I run a small studio making tableware and teach evening classes. Outside work I sail and grow tomatoes. Open to commissions and collaborations.';
+  const publishWith = async (email: string, ip: string, extra: Record<string, unknown>) => {
+    const b = new Browser(ip);
+    const d = await b.req('POST', '/drafts', { story: NO_EMAIL_STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    await b.signIn(email);
+    const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'indexed', ...extra });
+    expect(p.status).toBe(200);
+    const row = (await db.select().from(profiles).where(eq(profiles.handle, p.body.handle)))[0]!;
+    const pub = await b.req('GET', `/public/profiles/${p.body.handle}`);
+    return { stored: row.content.contact.email, shown: pub.body.content.contact.email };
+  };
+
+  it('a draft with no email publishes with no email unless the user asks', async () => {
+    const r = await publishWith('optin-no@example.com', '192.0.2.141', {});
+    expect(r.stored).toBe('');
+    expect(r.shown).toBe('');
+    const f = await publishWith('optin-false@example.com', '192.0.2.142', { showAccountEmail: false });
+    expect(f.stored).toBe('');
+  });
+
+  it('opting in shows the sign-in email', async () => {
+    const r = await publishWith('optin-yes@example.com', '192.0.2.143', { showAccountEmail: true });
+    expect(r.stored).toBe('optin-yes@example.com');
+    expect(r.shown).toBe('optin-yes@example.com');
+  });
+
+  it('an email the user wrote is kept, and opting in does not replace it', async () => {
+    const b = new Browser('192.0.2.144');
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    await b.signIn('optin-own@example.com');
+    const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link', showAccountEmail: true });
+    const row = (await db.select().from(profiles).where(eq(profiles.handle, p.body.handle)))[0]!;
+    expect(row.content.contact.email).toBe('clara@example.com');
+  });
+});
