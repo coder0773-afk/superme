@@ -1,18 +1,22 @@
 import { ImageResponse } from 'next/og';
 import { coverPalette } from '@superme/shared';
-import { fetchPublicProfile } from '@/lib/server-api';
+import { notFound } from 'next/navigation';
+import { fetchPublicProfileFresh } from '@/lib/server-api';
 import { SITE_HOST } from '@/lib/site';
 
 export const size = { width: 1200, height: 630 };
 export const contentType = 'image/png';
 export const alt = 'Super Me profile';
+// Always rendered from fresh data: a share image must never outlive a privacy change (SM-001).
+export const dynamic = 'force-dynamic';
 
-/** Share card for WhatsApp, LinkedIn, X and email previews. Cached with the profile and purged on publish. */
+/** Share card for WhatsApp, LinkedIn, X and email previews. `proxy.ts` has already checked visibility. */
 export default async function OgImage({ params }: { params: Promise<{ handle: string }> }) {
   const { handle } = await params;
-  const p = await fetchPublicProfile(handle.toLowerCase()).catch(() => null);
-  const c = p && !('redirect' in p) ? p.content : null;
-  const pal = coverPalette(handle, p && !('redirect' in p) ? p.coverSeed : 0);
+  const p = await fetchPublicProfileFresh(handle.toLowerCase());
+  if (!p || 'redirect' in p) notFound();
+  const c = p.content;
+  const pal = coverPalette(handle, p.coverSeed);
   const ink = pal.dark ? '#ffffff' : '#1d1a24';
   const initials = (c?.name || 'S M').split(/\s+/).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('');
   return new ImageResponse(

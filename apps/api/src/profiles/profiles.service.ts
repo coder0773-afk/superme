@@ -3,8 +3,9 @@ import {
   and, consents, Db, desc, drafts, eq, gt, handles, profiles, profileVersions, sessions, sql, users
 } from '@superme/db';
 import {
-  autoHandle, defaultVisibility, MeDto, PrivacyMode, ProfileContent, PublicProfileDto, publicContent, Visibility
+  autoHandle, defaultVisibility, MeDto, PrivacyMode, ProfileContent, PublicProfileDto, PublicProfileMetaDto, publicContent, Visibility
 } from '@superme/shared';
+import { sha256 } from '../common/crypto.js';
 import { apiError, notFound } from '../common/errors.js';
 import { AuditService } from '../infra/audit.service.js';
 import type { Queues } from '../infra/queues.js';
@@ -107,8 +108,12 @@ export class ProfilesService {
     return this.dto(row);
   }
 
-  /** Public read. Private profiles are indistinguishable from missing ones. Old handles redirect. */
-  async getPublic(handle: string): Promise<PublicProfileDto | { redirect: string }> {
+  /**
+   * The single authoritative visibility rule for visitors: the handle must exist and be active (or be a live
+   * redirect), the owner active, a version published, and the profile not private. Anything else is "not found",
+   * indistinguishable from a missing profile.
+   */
+  private async visibleRow(handle: string) {
     const h = handle.toLowerCase();
     if (!/^[a-z0-9-]{3,30}$/.test(h)) throw notFound();
     const rows = await this.db
@@ -122,12 +127,35 @@ export class ProfilesService {
     const r = rows[0];
     if (!r || !r.v || r.p.mode === 'private') throw notFound();
     if (!r.hActive) {
-      if (r.hUntil && r.hUntil > new Date()) return { redirect: r.p.handle };
+      if (r.hUntil && r.hUntil > new Date()) return { kind: 'redirect' as const, redirect: r.p.handle };
       throw notFound();
     }
+    return { kind: 'visible' as const, p: r.p, v: r.v };
+  }
+
+  /**
+   * Changes whenever anything a visitor could see changes. Every owner mutation (publish, edit, mode, cover)
+   * bumps `updated_at`, and the version id, mode and cover seed are included as well. The web tier keys its
+   * cached renders by this value, so a stale render can never be served after a change on any task (SM-001).
+   */
+  private epoch(p: ProfileRow): string {
+    return sha256(`${p.publishedVersionId}|${p.mode}|${p.coverSeed}|${p.updatedAt.toISOString()}`).slice(0, 16);
+  }
+
+  /** Cheap, uncached visibility check the web tier performs before serving any cached profile render. */
+  async getPublicMeta(handle: string): Promise<PublicProfileMetaDto> {
+    const r = await this.visibleRow(handle);
+    if (r.kind === 'redirect') return { redirect: r.redirect };
+    return { handle: r.p.handle, epoch: this.epoch(r.p) };
+  }
+
+  /** Public read. Private profiles are indistinguishable from missing ones. Old handles redirect. */
+  async getPublic(handle: string): Promise<PublicProfileDto | { redirect: string }> {
+    const r = await this.visibleRow(handle);
+    if (r.kind === 'redirect') return { redirect: r.redirect };
     return {
       handle: r.p.handle, mode: r.p.mode, content: publicContent(r.v.content, r.v.visibility), visibility: r.v.visibility,
-      publishedAt: (r.p.publishedAt ?? r.v.createdAt).toISOString(), coverSeed: r.p.coverSeed
+      publishedAt: (r.p.publishedAt ?? r.v.createdAt).toISOString(), coverSeed: r.p.coverSeed, epoch: this.epoch(r.p)
     };
   }
 

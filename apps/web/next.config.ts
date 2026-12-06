@@ -23,6 +23,10 @@ const config: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
   transpilePackages: ['@superme/shared'],
+  // Caps the stale-while-revalidate window CloudFront may use for ISR pages (default is 1 year).
+  // With profile s-maxage=60 this bounds an edge copy to 5 minutes even if an invalidation is lost (SM-002).
+  // Routes with revalidate >= expireTime (the sitemap) simply get no stale window.
+  expireTime: 300,
   async rewrites() {
     // The browser talks to the API through the web origin, so session cookies stay first-party.
     return [{ source: '/api/v1/:path*', destination: `${API}/:path*` }];

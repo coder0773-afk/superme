@@ -110,6 +110,47 @@ describe('three-step flow', () => {
   });
 });
 
+describe('public privacy check (SM-001)', () => {
+  it('meta reflects visibility and changes its epoch on every visible change; responses are never cacheable', async () => {
+    const b = new Browser();
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    await b.signIn('meta-check@example.com');
+    const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link' });
+    expect(p.status).toBe(200);
+    const h = p.body.handle as string;
+    const meta = async () => {
+      const r = await app.inject({ method: 'GET', url: `/public/profiles/${h}/meta` });
+      expect(r.headers['cache-control']).toBe('no-store');
+      return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+    };
+    const epochs = new Set<string>();
+    const take = async () => { const m = await meta(); expect(m.status).toBe(200); expect(m.body.handle).toBe(h); expect(m.body.epoch).toMatch(/^[a-z0-9]{1,64}$/); epochs.add(m.body.epoch); return m.body.epoch as string; };
+
+    const e0 = await take();
+    expect(await take()).toBe(e0); // stable while nothing changes
+    const full = await app.inject({ method: 'GET', url: `/public/profiles/${h}` });
+    expect(full.headers['cache-control']).toBe('no-store');
+    expect(JSON.parse(full.body).epoch).toBe(e0); // page data and the check agree
+
+    await b.req('PUT', '/me/profile', { visibility: { ...p.body.visibility, email: false } });
+    await take();
+    await b.req('POST', '/me/profile/cover/shuffle');
+    await take();
+    await b.req('PUT', '/me/profile/mode', { mode: 'indexed' });
+    await take();
+    expect(epochs.size).toBe(4); // each change produced a new epoch
+
+    await b.req('PUT', '/me/profile/mode', { mode: 'private' });
+    expect((await meta()).status).toBe(404);
+    await b.req('PUT', '/me/profile/mode', { mode: 'link' });
+    expect(epochs.has(await take())).toBe(false);
+
+    expect((await app.inject({ method: 'GET', url: '/public/profiles/nobody-here-zz/meta' })).statusCode).toBe(404);
+    expect((await app.inject({ method: 'GET', url: '/public/profiles/%2e%2e/meta' })).statusCode).toBe(404);
+  });
+});
+
 describe('auth', () => {
   it('rejects wrong codes and locks after 5 tries', async () => {
     const b = new Browser();

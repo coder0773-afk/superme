@@ -64,7 +64,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-001 — Privacy changes are not enforced across web tasks (per-task ISR cache)
 
 - **Severity:** Critical. Release blocker: "No private profile exposure through API, Next.js, ISR or CloudFront".
-- **Status:** Confirmed by static analysis of code and Terraform. A live reproduction with two or more web tasks is still pending.
+- **Status:** Confirmed. Reproduced locally on 2026-12-06 with two standalone web instances (`apps/web/test/privacy-cache.test.ts`): 8 of 10 checks failed on the unfixed code. **Remediation: Fixed — Pending Verification** (local regression suite passes 10/10; API integration test written but not yet run; CloudFront/ALB verification pending). See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** web (Next.js ISR), worker (revalidation), edge (CloudFront), ECS.
 - **Evidence:**
   - `apps/web/app/[handle]/page.tsx:15` sets `export const revalidate = 86400`, so each profile page is cached for 24 hours. `apps/web/lib/server-api.ts:17` tags the data fetch with `profile:<handle>`.

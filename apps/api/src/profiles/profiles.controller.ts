@@ -58,7 +58,13 @@ export class PublicController {
   constructor(private readonly profiles: ProfilesService) {}
 
   @Get('profiles/:handle')
+  @Header('Cache-Control', 'no-store')
   profile(@Param('handle') handle: string) { return this.profiles.getPublic(handle); }
+
+  /** Visibility check the web tier runs on every origin request for a profile (SM-001). Never cache. */
+  @Get('profiles/:handle/meta')
+  @Header('Cache-Control', 'no-store')
+  meta(@Param('handle') handle: string) { return this.profiles.getPublicMeta(handle); }
 
   @Get('sitemap')
   sitemap() { return this.profiles.sitemap(); }

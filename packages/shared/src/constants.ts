@@ -41,7 +41,9 @@ export const RESERVED_HANDLES = new Set([
   'admin', 'administrator', 'api', 'app', 'auth', 'billing', 'blog', 'create', 'dashboard', 'edit', 'help', 'home',
   'inbox', 'legal', 'login', 'logout', 'me', 'new', 'pricing', 'privacy', 'profile', 'root', 'security', 'settings',
   'sign-in', 'signin', 'sign-up', 'signup', 'sitemap', 'staff', 'static', 'status', 'superme', 'super-me', 'support',
-  'system', 'terms', 'www', 'about', 'how-it-works', 'contact', 'robots', 'favicon', 'og', '_next', 'assets'
+  'system', 'terms', 'www', 'about', 'how-it-works', 'contact', 'robots', 'favicon', 'og', '_next', 'assets',
+  // Internal render route for public profiles (apps/web/app/profile-render); never a user handle.
+  'profile-render'
 ]);
 
 export const LIMITS = {

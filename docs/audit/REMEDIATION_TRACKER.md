@@ -30,7 +30,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
-| SM-001 | **Crit** | Open | Shared Next.js cache handler on Redis, so revalidation reaches every web task. Add a fail-safe privacy guard on the profile and OG read path (privacy epoch or mode check) | Two Next.js instances: public, then private, gives 404 on **every** instance within the SLA; also hide-field, delete and OG image; concurrent reads during the change | P-1, P-3 | Final verification yes |
+| SM-001 | **Crit** | Fixed — Pending Verification (see fix log; implemented as an authoritative proxy check plus epoch-keyed renders instead of a shared cache handler) | Shared Next.js cache handler on Redis, so revalidation reaches every web task. Add a fail-safe privacy guard on the profile and OG read path (privacy epoch or mode check) | Two Next.js instances: public, then private, gives 404 on **every** instance within the SLA; also hide-field, delete and OG image; concurrent reads during the change | P-1, P-3 | Final verification yes |
 | SM-002 | High | Open | Transactional purge outbox, drained until success; dead-letter queue plus metric; missing `REVALIDATE_SECRET` is a startup error outside development | Revalidate endpoint fails N times and privacy still holds; Redis down at enqueue and the purge is not lost | SM-001 design | Partly (CloudFront SWR) |
 
 ### Phase C — High security
@@ -102,11 +102,70 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | Evidence | `SECURITY_FINDINGS.md` and `PERFORMANCE_REPORT.md`, per finding |
 | Root cause | `INITIAL_AUDIT_REPORT.md` Appendix A, per finding |
 | Proposed fix | The "Change" column above |
-| Files changed | **None.** No remediation has started |
-| Regression tests | The "Regression test" or "Verification" column above. **None written yet** |
-| Verification status | **Not started.** No test or scan has been executed (no toolchain on the audit machine) |
+| Files changed | None, except SM-001 (see fix log) |
+| Regression tests | The "Regression test" or "Verification" column above. Written so far: SM-001 only |
+| Verification status | Not started, except SM-001 (see fix log). Baseline checks have since been run with Node 22.23.5 and pnpm 10.28.0: install, build, typecheck and shared unit tests pass; `pnpm audit --prod` reports no known vulnerabilities; the full audit reports 1 moderate dev-only advisory (esbuild via drizzle-kit). The API integration suite needs Postgres and Redis, which are not available on this machine |
 | Remaining risk | The full risk described in the finding, until it is fixed and verified |
 
 ## Fix log
 
-None yet. For each fix, record: finding ID, root cause, files changed, migration or infrastructure impact, regression test added, commands run, actual results, remaining risk.
+For each fix, record: finding ID, root cause, files changed, migration or infrastructure impact, regression test added, commands run, actual results, remaining risk.
+
+### SM-001 — Privacy not enforced across web tasks (2026-12-06) — Fixed, Pending Verification
+
+- **Root cause:** each web task keeps its own ISR and data cache (24 h), and the worker's purge reaches only one task. A task the purge missed keeps serving the old public render. CloudFront could then cache it again, with a 1-year stale-while-revalidate window.
+- **Design chosen:** visibility is checked on every origin request, before any cache is consulted. The earlier proposal (a shared Redis cache handler) was not used. A shared cache still depends on the purge succeeding, and it adds a new Redis dependency to the web tier. This design makes the purge an optimisation rather than the control (it also covers the read-path part of SM-002).
+  - `apps/web/proxy.ts` (Next 16 Proxy) calls the new `GET /public/profiles/:handle/meta` uncached, with a 3 s timeout.
+  - Private, missing or deleted profile: 404 with `no-store`.
+  - API unreachable or 5xx: 503 with `no-store` (fail closed).
+  - Visible profile: rewrites to `/profile-render/<handle>/<epoch>`. The epoch is a hash of published version, mode, cover seed and `updated_at`. A cached render for an older state therefore cannot be served on any task.
+  - The share image is rendered fresh on each request.
+  - Profile ISR is shortened from 24 h to 60 s, and `expireTime: 300` bounds CloudFront's stale-while-revalidate window.
+- **Files changed:**
+  - API: `apps/api/src/profiles/profiles.service.ts` (`visibleRow`, `epoch`, `getPublicMeta`; `epoch` added to `getPublic`) and `apps/api/src/profiles/profiles.controller.ts` (meta route; `no-store` on both public profile routes).
+  - Shared: `packages/shared/src/schema.ts` (`PublicProfileDto.epoch`, `PublicProfileMetaDto`) and `packages/shared/src/constants.ts` (`profile-render` reserved).
+  - Web: `apps/web/proxy.ts` (new), `apps/web/lib/profile-route.ts` (new), `apps/web/lib/server-api.ts`, and `apps/web/app/[handle]/opengraph-image.tsx`.
+  - Web routes: `apps/web/app/[handle]/page.tsx` and `profile-chrome.tsx` moved to `apps/web/app/profile-render/[handle]/[epoch]/`; `apps/web/app/profile-render/missing/page.tsx` is new.
+  - Web config and tests: `apps/web/next.config.ts`, `apps/web/package.json` (vitest and scripts), `apps/web/vitest.config.ts`, `apps/web/test/privacy-cache.test.ts` and `apps/api/test/api.test.ts`.
+- **Compatibility:**
+  - Public URLs are unchanged (`/<handle>` and `/<handle>/opengraph-image`). The canonical URL, Open Graph and JSON-LD output are unchanged.
+  - API contract: additive only (the `epoch` field and the meta route).
+  - No database migration. No Terraform change.
+  - The handle `profile-render` is now reserved. Any existing account that holds it would need a rename; this can be checked with a query before deploying.
+- **Operational impact:**
+  - Every profile request that misses CloudFront now costs one cheap indexed API query, and the API must be up to serve profiles (fail-closed by design).
+  - 404s are now `no-store`, so requests for non-existent handles reach the API. This raises the importance of SM-015 and SM-016 (throttling and WAF).
+  - Share images are no longer cached at the origin.
+- **Regression tests:**
+  - `apps/web/test/privacy-cache.test.ts` runs two standalone web instances against a mock API and covers 10 cases:
+    - public→private with the purge reaching one task, and with no purge at all;
+    - hiding a field without a purge;
+    - 20 concurrent reads after a privacy change;
+    - private→public;
+    - the share image of a private profile;
+    - fail-closed when the API is down;
+    - the edge cache lifetime bound;
+    - direct requests to the internal render path;
+    - redirect of mixed-case handles.
+  - `apps/api/test/api.test.ts` adds "public privacy check (SM-001)": the epoch changes on edit, cover shuffle and mode change; private gives 404; both routes return `no-store`.
+- **Commands run and results:**
+  - Before the fix: `pnpm --filter @superme/web test:privacy` gave 8 failed / 2 passed, reproducing the finding. Observed failures:
+    - task B served the profile (200) after it was made private;
+    - the hidden email was still shown;
+    - a stale 404 was served after the profile went public again;
+    - the share image of a private profile was served;
+    - the response was 200 rather than 503 with the API down;
+    - `s-maxage` was 86400.
+  - After the fix:
+    - `next build` plus the privacy suite: **10 passed**.
+    - `pnpm -r typecheck`: pass.
+    - `pnpm -r build`: pass. Profile renders are ISR (●), and `/profile-render/missing` and the share image are dynamic.
+    - `pnpm --filter @superme/shared test`: 7 passed.
+    - The new API test type-checks, but **was not run**: there is no Postgres or Redis here (`psql` ENOENT).
+- **Found during the fix:** Next.js treats a proxy rewrite as external, and loops, when the server binds `127.0.0.1`, because NextURL renames loopback IPs to `localhost`. Production binds `0.0.0.0` (`apps/web/Dockerfile`) and is unaffected. The test binds `0.0.0.0` to match. Do not set `HOSTNAME=127.0.0.1` for the web server.
+- **Remaining risk / still to verify:**
+  1. Run the API integration test against Postgres and Redis (needs Docker).
+  2. In staging with `web_count >= 2` behind CloudFront and the ALB, measure the actual edge exposure window after a privacy change. Expected at most about 60 s plus a 300 s stale window. The worker's CloudFront invalidation usually clears it sooner.
+  3. Optional Terraform cap on CloudFront `max_ttl` for profile paths. Needs approval.
+  4. Load-test the extra meta call per origin request, together with SM-034 and SM-035.
+  5. The purge path itself (SM-002: outbox and alerting) is still open. It now affects freshness only, not privacy.

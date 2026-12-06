@@ -82,5 +82,8 @@ export const PrivacyBody = z.object({ mode: PrivacyModeSchema });
 
 export type DraftStatus = 'queued' | 'generating' | 'ready' | 'failed';
 export interface DraftDto { id: string; status: DraftStatus; story: string; focus: Focus; content: ProfileContent | null; error?: string | null; claimed: boolean; }
-export interface PublicProfileDto { handle: string; mode: PrivacyMode; content: ProfileContent; visibility: Visibility; publishedAt: string; coverSeed: number; }
+/** `epoch` changes whenever anything a visitor could see changes (version, privacy mode, cover). */
+export interface PublicProfileDto { handle: string; mode: PrivacyMode; content: ProfileContent; visibility: Visibility; publishedAt: string; coverSeed: number; epoch: string; }
+/** Cheap, uncached visibility check used by the web tier before serving any cached profile render. */
+export type PublicProfileMetaDto = { handle: string; epoch: string } | { redirect: string };
 export interface MeDto { user: { id: string; email: string } | null; profile: null | { id: string; handle: string; mode: PrivacyMode; published: boolean; publishedAt: string | null; content: ProfileContent; visibility: Visibility; coverSeed: number }; }
