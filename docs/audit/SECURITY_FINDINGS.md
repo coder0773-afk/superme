@@ -552,7 +552,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-028 — CI security gaps
 
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: In Progress.** Secret scanning is in CI (a `secrets` job running gitleaks over the full git history; see the fix log in `REMEDIATION_TRACKER.md`). Lint, dependency audit, Terraform validation and scanning, and image scanning are still missing.
 - **Evidence:**
   - Root `package.json:11` defines `lint` as `pnpm -r lint`, but no workspace package defines `lint`, so it is a no-op. CI does not run it either.
   - There is no `pnpm audit`, secret scan (gitleaks), Terraform validation or scan (`terraform validate`, tfsec or checkov), or image scan in `ci.yml`.

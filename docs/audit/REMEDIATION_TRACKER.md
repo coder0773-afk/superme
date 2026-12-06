@@ -12,7 +12,7 @@ Status values: Open · In Progress · Fixed — Pending Verification · Verified
 | P-1. Install Node 22 and pnpm 10 (corepack) and Docker on the dev machine, or use a dev container | No build, typecheck or test could run during the audit | Done (2026-12-06): Node 22.23.5 and pnpm 10.28.0 (user-local install), Docker 29.10.1 running Postgres 17 and Redis 7 for the test suites |
 | P-2. Initialise git (`git init`, first commit of the current tree) | The folder has no git history, so diffs and rollback are impossible. CLAUDE.md §4 requires reviewing diffs | Done (2026-12-06, approved): baseline commit `7a36cbe`; each fix since is its own commit |
 | P-3. Run the baseline: `pnpm install --frozen-lockfile`, `pnpm -r build`, `pnpm -r typecheck`, the shared unit tests, the API integration tests and Playwright | Record the green or red baseline before any change | Done (2026-12-06): install, build, typecheck and shared unit tests green; API integration tests and Playwright run once Docker Postgres and Redis were up. Latest run (2026-12-07): API 78/78, web 29/29, shared 14/14, Playwright 4/4 |
-| P-4. Run `pnpm audit --prod` and gitleaks | Dependency and secret status is unverified | Done (2026-12-07). `pnpm audit --prod`: no known vulnerabilities; full audit: 1 moderate, dev-only (esbuild via drizzle-kit). **gitleaks 8.30.1** (release checksum verified), default rules, `--redact`: `gitleaks git` over all 22 commits found **no leaks**. `gitleaks dir` over the working tree (including untracked and ignored files) found 13 hits, all in `apps/web/.next/` build output: the per-build preview-mode and server-action keys that `next build` generates. That folder is git-ignored and excluded by `.dockerignore`, and the app uses neither draft mode nor server actions, so these are not secrets of the app. No `.env` files are present. CI scanning remains SM-028 |
+| P-4. Run `pnpm audit --prod` and gitleaks | Dependency and secret status is unverified | Done (2026-12-07). `pnpm audit --prod`: no known vulnerabilities; full audit: 1 moderate, dev-only (esbuild via drizzle-kit). **gitleaks 8.30.1** (release checksum verified), default rules, `--redact`: `gitleaks git` over all 22 commits found **no leaks**. `gitleaks dir` over the working tree (including untracked and ignored files) found 13 hits, all in `apps/web/.next/` build output: the per-build preview-mode and server-action keys that `next build` generates. That folder is git-ignored and excluded by `.dockerignore`, and the app uses neither draft mode nor server actions, so these are not secrets of the app. No `.env` files are present. CI scanning: added under SM-028 (2026-12-07) |
 
 ## Phased plan
 
@@ -24,7 +24,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 |---|---|---|---|---|---|---|
 | SM-007 | Med | Open — Approval (deletes a file) | Delete `dump.rdb`; add `*.rdb` to `.gitignore` and `.dockerignore`; disable local Redis RDB persistence | CI check: no `*.rdb` tracked | P-2 | No |
 | SM-029 | Low | Verified Fixed (locally; see fix log) | Guard test DB and Redis URLs (`_test` DB, local or CI host, Redis DB not 0) | Setup aborts on a non-test URL | P-1 | No |
-| SM-028 | Low | Open — Approval (workflow change) | Add ESLint, `pnpm audit`, gitleaks, `terraform fmt`/`validate`, tfsec or checkov, and Trivy to CI | Seeded secret or vulnerable dependency fails CI on a throwaway branch | P-1, P-2 | No |
+| SM-028 | Low | In Progress (gitleaks added to CI, verified locally; ESLint, `pnpm audit`, Terraform checks, tfsec or checkov and Trivy still open — approval needed per tool; see fix log) | Add ESLint, `pnpm audit`, gitleaks, `terraform fmt`/`validate`, tfsec or checkov, and Trivy to CI | Seeded secret or vulnerable dependency fails CI on a throwaway branch | P-1, P-2 | No |
 
 ### Phase B — Critical privacy (release blocker)
 
@@ -724,3 +724,22 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - `apps/web` `tsc --noEmit` clean; `next build`; `vitest run`: **29/29**.
   - With the original `app.ts`, `queues.ts` and `proxy.ts` (temporary `git show HEAD:` copies, web rebuilt, then restored and rebuilt), all **3 new tests fail**.
 - **Remaining risk:** logs are plain `console` JSON plus Nest text lines, not one structured format; a log-format pass belongs with SM-014.
+
+### SM-028 (part 1 of 2) — Secret scanning in CI (2026-12-07) — In Progress
+
+- **Root cause:** CI ran build and tests only; nothing stopped a committed secret.
+- **Change:** a new `secrets` job in `.github/workflows/ci.yml`, running next to `test` on every pull request and push to `main`:
+  - checks out the **full** history (`fetch-depth: 0`), so a secret added in one commit and deleted in a later one is still caught;
+  - downloads the gitleaks 8.30.1 Linux CLI and checks it against a SHA-256 written into the workflow, not one fetched from the same place. No third-party action is used (the gitleaks GitHub Action needs a licence key for organisation accounts);
+  - runs `gitleaks git . --redact`: any finding exits 1 and fails the job; secret values are hidden in the log;
+  - on failure, uploads the redacted JSON report as an artifact;
+  - the job has `permissions: contents: read` only.
+- **Not changed:** the `test` job and `deploy.yml`. Making `secrets` a required check is a branch-protection setting in GitHub, outside the repo.
+- **Files changed:** `.github/workflows/ci.yml`.
+- **Migration and infrastructure:** none. Needs outbound HTTPS to `github.com` from the runner, as `actions/checkout` already does.
+- **Verification (local; the workflow itself has not run on GitHub yet):**
+  - Both workflow files parse as YAML; `ci.yml` has jobs `secrets` and `test`.
+  - The install step, run as written in Git Bash: the downloaded tarball matches the pinned checksum (`OK`); a wrong checksum exits 1.
+  - Planted-secret test, in a throwaway repo in the scratchpad: a randomly generated GitHub-token-shaped value committed and then deleted is found (`github-pat`), gitleaks exits **1**, and the report holds the value only as `REDACTED`. The same repo before that commit exits **0**.
+  - This repository, with the exact command the job runs: **no leaks**, exit **0**.
+- **Remaining for SM-028:** ESLint (no linter is configured yet), `pnpm audit --prod` gate, `terraform fmt -check`/`validate`, tfsec or checkov, Trivy on built images. Each is a separate workflow change for approval. First run on GitHub: confirm the `secrets` job passes, then mark it required in branch protection.

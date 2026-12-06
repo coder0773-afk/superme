@@ -9,6 +9,35 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # SM-028: fail the build when a secret appears anywhere in the git history. Uses the gitleaks CLI (pinned version,
+  # checksum checked here rather than taken from the same download) instead of a third-party action.
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      GITLEAKS_VERSION: 8.30.1
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # every commit, so a secret added and later removed is still caught
+      - name: Install gitleaks
+        run: |
+          f="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfLo "$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
+          echo "${GITLEAKS_SHA256}  $f" | sha256sum -c -
+          tar -xzf "$f" gitleaks
+      - name: Scan git history for secrets
+        # --redact keeps secret values out of the log; a finding exits non-zero and fails the job.
+        run: ./gitleaks git . --redact --no-banner --report-format json --report-path gitleaks-report.json
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: gitleaks-report.json
+
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
