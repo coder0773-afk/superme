@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { boolean, index, inet, integer, jsonb, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { boolean, index, inet, integer, jsonb, pgEnum, pgTable, text, timestamp, uniqueIndex, uuid, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import type { Focus, ProfileContent, Visibility } from '@superme/shared';
 
 const id = () => uuid('id').primaryKey().default(sql`gen_random_uuid()`);
@@ -35,8 +35,8 @@ export const profiles = pgTable('profiles', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   handle: text('handle').notNull(),
   mode: privacyMode('mode').notNull().default('link'),
-  /** The version visitors see; null until first publish. */
-  publishedVersionId: uuid('published_version_id'),
+  /** The version visitors see; null until first publish. Must be an existing version (SM-025, migration 0002). */
+  publishedVersionId: uuid('published_version_id').references((): AnyPgColumn => profileVersions.id),
   /** The owner's working copy (editor state). */
   content: jsonb('content').$type<ProfileContent>().notNull(),
   visibility: jsonb('visibility').$type<Visibility>().notNull(),

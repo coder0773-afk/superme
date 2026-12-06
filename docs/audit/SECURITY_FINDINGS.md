@@ -498,7 +498,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-025 — Database integrity gaps
 
-- **Status:** Confirmed.
+- **Status:** Confirmed, and by test on the unfixed code: two simultaneous first publishes by one user gave a 500, two users drawing the same handle gave a 500, a version row could be updated in place, and an expired draft was published. **Remediation: Verified Fixed (locally)**: migration `0002_integrity` (foreign key plus an immutability trigger), conflict-safe profile and handle creation, and an expiry check. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `profiles.published_version_id` has no foreign key (`0000_init.sql:65`, `schema.ts:39`).
   - `profile_versions` is immutable only by convention; there is no trigger or `REVOKE UPDATE`.

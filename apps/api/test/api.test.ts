@@ -1,9 +1,9 @@
 import 'reflect-metadata';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { createDb, drafts, eq, sessions, sql, users } from '@superme/db';
+import { createDb, drafts, eq, handles, profiles, profileVersions, sessions, sql, users } from '@superme/db';
 import { Redis } from 'ioredis';
 
 const TEST_DB = process.env.TEST_DATABASE_URL ?? 'postgres://superme:superme@localhost:5432/superme_test';
@@ -376,5 +376,58 @@ describe('session lifetime and cookie (SM-019)', () => {
       delete process.env.COOKIE_SECURE;
       resetConfig();
     }
+  });
+});
+
+describe('database integrity (SM-025)', () => {
+  let ipSeq = 0;
+  const signedIn = async (email: string) => { const b = new Browser(`192.0.2.${++ipSeq}`); await b.signIn(email); return b; };
+  const readyDraft = async (b: Browser) => {
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    return d.body.id as string;
+  };
+
+  it('two simultaneous first publishes by one user give one profile and no 500', async () => {
+    const b = await signedIn('double-publish@example.com');
+    const [d1, d2] = [await readyDraft(b), await readyDraft(b)];
+    const rs = await Promise.all([d1, d2].map((id) => b.req('POST', '/me/profile/publish', { draftId: id, mode: 'link' })));
+    for (const r of rs) expect([200, 409], JSON.stringify(r.body)).toContain(r.status);
+    const [u] = await db.select({ id: users.id }).from(users).where(eq(users.email, 'double-publish@example.com'));
+    const mine = await db.select().from(profiles).where(eq(profiles.userId, u!.id));
+    expect(mine).toHaveLength(1);
+    expect(await db.select().from(handles).where(eq(handles.profileId, mine[0]!.id))).toHaveLength(1);
+  });
+
+  it('two users who draw the same handle at the same moment both publish, under different handles', async () => {
+    const [a, b] = [await signedIn('same-handle-a@example.com'), await signedIn('same-handle-b@example.com')];
+    const [da, db2] = [await readyDraft(a), await readyDraft(b)];
+    let n = 0;
+    const rnd = vi.spyOn(Math, 'random').mockImplementation(() => (n++ < 4 ? 0.1 : ((n * 0.0137) % 1)));
+    try {
+      const rs = await Promise.all([a.req('POST', '/me/profile/publish', { draftId: da, mode: 'link' }), b.req('POST', '/me/profile/publish', { draftId: db2, mode: 'link' })]);
+      expect(rs.map((r) => r.status)).toEqual([200, 200]);
+      expect(rs[0]!.body.handle).not.toBe(rs[1]!.body.handle);
+    } finally { rnd.mockRestore(); }
+  });
+
+  it('a published version cannot be changed in place, and a profile cannot point at a missing version', async () => {
+    const b = await signedIn('immutable@example.com');
+    const p = await b.req('POST', '/me/profile/publish', { draftId: await readyDraft(b), mode: 'link' });
+    const [row] = await db.select().from(profiles).where(eq(profiles.handle, p.body.handle));
+    const upd = await db.execute(sql`update profile_versions set source = 'tampered' where id = ${row!.publishedVersionId}`).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code ?? 'error');
+    expect(upd).toBe('23001');
+    const [v] = await db.select().from(profileVersions).where(eq(profileVersions.id, row!.publishedVersionId!));
+    expect(v!.source).toBe('draft');
+    const fk = await db.execute(sql`update profiles set published_version_id = gen_random_uuid() where id = ${row!.id}`).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code ?? 'error');
+    expect(fk).toBe('23503');
+    expect((await b.req('DELETE', '/me')).status).toBe(200); // versions still go with their profile
+  });
+
+  it('an expired draft cannot be published', async () => {
+    const b = await signedIn('expired-draft@example.com');
+    const id = await readyDraft(b);
+    await db.update(drafts).set({ expiresAt: new Date(Date.now() - 60_000) }).where(eq(drafts.id, id));
+    expect((await b.req('POST', '/me/profile/publish', { draftId: id, mode: 'link' })).status).toBe(404);
   });
 });

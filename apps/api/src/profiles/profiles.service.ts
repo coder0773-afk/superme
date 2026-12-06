@@ -13,6 +13,9 @@ import { DB, QUEUES } from '../infra/tokens.js';
 import { recordPurge } from '../jobs/purge.js';
 
 type ProfileRow = typeof profiles.$inferSelect;
+type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
+/** Thrown inside a savepoint to undo one handle attempt (createProfile). */
+class HandleTaken extends Error {}
 
 @Injectable()
 export class ProfilesService {
@@ -47,31 +50,46 @@ export class ProfilesService {
     }
   }
 
-  /** Free handles are name-based with a random suffix; retried on the rare collision. */
-  private async allocateHandle(tx: Parameters<Parameters<Db['transaction']>[0]>[0], name: string): Promise<string> {
+  /**
+   * Creates the user's first profile under a fresh name-based handle (random suffix). Conflict-safe (SM-025): each
+   * attempt runs in a savepoint and inserts with ON CONFLICT DO NOTHING, so a handle taken meanwhile (in `profiles`
+   * or in `handles`) just undoes that attempt and tries another, instead of failing the request with a 500.
+   * Returns null when the user's profile already exists, for example created by a concurrent first publish; that
+   * insert waits for the other transaction, so by then its row is committed and the caller updates it.
+   */
+  private async createProfile(tx: Tx, userId: string, content: ProfileContent, mode: PrivacyMode): Promise<ProfileRow | null> {
     for (let i = 0; i < 8; i++) {
-      const h = autoHandle(name);
-      const taken = await tx.select({ h: handles.handle }).from(handles).where(eq(handles.handle, h)).limit(1);
-      if (!taken.length) return h;
+      const handle = autoHandle(content.name);
+      const created = await tx.transaction(async (sp) => {
+        const p = (await sp.insert(profiles)
+          .values({ userId, handle, mode, content, visibility: defaultVisibility(), coverSeed: Math.floor(Math.random() * 1000) })
+          .onConflictDoNothing().returning())[0];
+        if (!p) return 'conflict' as const;
+        const h = await sp.insert(handles).values({ handle, profileId: p.id }).onConflictDoNothing().returning({ handle: handles.handle });
+        if (!h.length) throw new HandleTaken(); // rolls back this savepoint, profile row included
+        return p;
+      }).catch((e: unknown) => { if (e instanceof HandleTaken) return 'conflict' as const; throw e; });
+      if (created !== 'conflict') return created;
+      const mine = (await tx.select({ id: profiles.id }).from(profiles).where(eq(profiles.userId, userId)).limit(1))[0];
+      if (mine) return null;
     }
     throw apiError(HttpStatus.SERVICE_UNAVAILABLE, 'handle_alloc', 'Couldn’t create your link. Please try again.');
   }
 
   /** First publish (or a fresh start from a new story): create or replace the profile from a claimed draft. */
   async publishFromDraft(userId: string, draftId: string, mode: PrivacyMode, contactEmail: string): Promise<MeDto['profile']> {
-    const d = (await this.db.select().from(drafts).where(and(eq(drafts.id, draftId), eq(drafts.userId, userId))).limit(1))[0];
+    // An expired draft can't be published, even in the window before the hourly cleanup deletes it (SM-025).
+    const d = (await this.db.select().from(drafts)
+      .where(and(eq(drafts.id, draftId), eq(drafts.userId, userId), gt(drafts.expiresAt, new Date()))).limit(1))[0];
     if (!d) throw notFound('Draft not found. Verify your email in the same browser you wrote it in.');
     if (d.status !== 'ready' || !d.content) throw apiError(HttpStatus.CONFLICT, 'not_ready', 'The draft isn’t ready yet.');
     const content: ProfileContent = { ...d.content, contact: { ...d.content.contact, email: d.content.contact.email || contactEmail } };
     const row = await this.db.transaction(async (tx) => {
-      const existing = (await tx.select().from(profiles).where(eq(profiles.userId, userId)).limit(1))[0];
-      let p: ProfileRow;
-      if (existing) {
-        p = (await tx.update(profiles).set({ content, mode, updatedAt: new Date() }).where(eq(profiles.id, existing.id)).returning())[0]!;
-      } else {
-        const handle = await this.allocateHandle(tx, content.name);
-        p = (await tx.insert(profiles).values({ userId, handle, mode, content, visibility: defaultVisibility(), coverSeed: Math.floor(Math.random() * 1000) }).returning())[0]!;
-        await tx.insert(handles).values({ handle, profileId: p.id });
+      const existing = (await tx.select({ id: profiles.id }).from(profiles).where(eq(profiles.userId, userId)).limit(1))[0];
+      let p = existing ? null : await this.createProfile(tx, userId, content, mode);
+      if (!p) {
+        // Replace an existing profile's content; also the outcome when a concurrent first publish created it.
+        p = (await tx.update(profiles).set({ content, mode, updatedAt: new Date() }).where(eq(profiles.userId, userId)).returning())[0]!;
       }
       const v = (await tx.insert(profileVersions).values({ profileId: p.id, content: p.content, visibility: p.visibility, source: 'draft' }).returning())[0]!;
       p = (await tx.update(profiles).set({ publishedVersionId: v.id, publishedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
