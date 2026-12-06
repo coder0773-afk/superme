@@ -39,29 +39,54 @@ const received = (apiPath: string) => seen.get(apiPath)?.[HEADER];
 
 describe('client IP forwarded to the API (SM-004)', () => {
   it('the API gets the viewer address CloudFront appended, not a spoofed X-Forwarded-For or client-IP header', async () => {
-    const r = await call('/api/v1/probe-a', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7, 198.51.100.1', [HEADER]: '6.6.6.6' });
+    const r = await call('/api/v1/me/probe-a', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7, 198.51.100.1', [HEADER]: '6.6.6.6' });
     expect(r.status).toBe(200);
-    expect(received('/probe-a')).toBe('203.0.113.7');
+    expect(received('/me/probe-a')).toBe('203.0.113.7');
   });
 
   it('rotating X-Forwarded-For prefixes does not change the address the API sees', async () => {
     for (const [i, spoof] of ['1.2.3.4', '5.6.7.8, 9.9.9.9', '10.0.0.1'].entries()) {
-      await call(`/api/v1/probe-rot-${i}`, { 'x-forwarded-for': `${spoof}, 203.0.113.7, 198.51.100.1` });
-      expect(received(`/probe-rot-${i}`)).toBe('203.0.113.7');
+      await call(`/api/v1/me/probe-rot-${i}`, { 'x-forwarded-for': `${spoof}, 203.0.113.7, 198.51.100.1` });
+      expect(received(`/me/probe-rot-${i}`)).toBe('203.0.113.7');
     }
   });
 
   it('a spoofed client-IP header is removed when no usable address can be derived', async () => {
-    await call('/api/v1/probe-b', { 'x-forwarded-for': '<script>, nonsense, 198.51.100.1', [HEADER]: '6.6.6.6' });
-    expect(seen.has('/probe-b')).toBe(true);
-    expect(received('/probe-b')).toBeUndefined();
+    await call('/api/v1/me/probe-b', { 'x-forwarded-for': '<script>, nonsense, 198.51.100.1', [HEADER]: '6.6.6.6' });
+    expect(seen.has('/me/probe-b')).toBe(true);
+    expect(received('/me/probe-b')).toBeUndefined();
   });
 
   it('paths with an extension or a different case cannot skip the header rewrite', async () => {
-    await call('/api/v1/probe-c.json', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7, 198.51.100.1', [HEADER]: '6.6.6.6' });
-    expect(received('/probe-c.json')).toBe('203.0.113.7');
-    await call('/API/v1/probe-d', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7, 198.51.100.1', [HEADER]: '6.6.6.6' });
+    await call('/api/v1/me/probe-c.json', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7, 198.51.100.1', [HEADER]: '6.6.6.6' });
+    expect(received('/me/probe-c.json')).toBe('203.0.113.7');
+    await call('/API/v1/me/probe-d', { 'x-forwarded-for': '6.6.6.6, 203.0.113.7, 198.51.100.1', [HEADER]: '6.6.6.6' });
     // Either the upper-case path is not proxied at all, or it arrives with our header.
-    if (seen.has('/probe-d')) expect(received('/probe-d')).toBe('203.0.113.7');
+    if (seen.has('/me/probe-d')) expect(received('/me/probe-d')).toBe('203.0.113.7');
+  });
+});
+
+describe('browser access to the API is limited to the routes the app uses (SM-015)', () => {
+  const xff = { 'x-forwarded-for': '203.0.113.7, 198.51.100.1' };
+  it('internal public reads are not reachable through the web origin, in any spelling', async () => {
+    for (const path of [
+      '/api/v1/public/sitemap', '/api/v1/public/profiles/someone', '/api/v1/public/profiles/someone/meta',
+      '/API/v1/public/sitemap', '/api/v1/Public/sitemap', '/api/v1/%70ublic/sitemap', '/api/v1/me/../public/sitemap',
+      '/api/v1/me/%2e%2e/public/sitemap', '/api/v1//public/sitemap', '/api/v1', '/api/v1/', '/api/v1/unknown'
+    ]) {
+      let r = await call(path, xff);
+      // Next normalises some spellings (such as "//") with a redirect first; the normalised path must then be refused.
+      if (r.status === 308) r = await call(new URL(r.headers.get('location')!, 'http://x').pathname, xff);
+      expect(r.status, path).toBe(404);
+      expect(r.headers.get('cache-control'), path).toBe('no-store');
+    }
+    expect([...seen.keys()].filter((p) => /public|unknown|^\/?$/i.test(p))).toEqual([]);
+  });
+
+  it('the routes the app uses still reach the API', async () => {
+    for (const p of ['/auth/otp/request', '/drafts', '/me', '/me/export', '/health']) {
+      expect((await call(`/api/v1${p}`, xff)).status, p).toBe(200);
+      expect(seen.has(p), p).toBe(true);
+    }
   });
 });

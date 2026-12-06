@@ -63,7 +63,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-012 | Med | Open — Approval (Terraform) | Web-only `/healthz`; point the ALB at it; health-check grace period | API down, and the web health check and cached profiles still serve | — | Yes |
 | SM-013 | Med | Open — Approval (Terraform) | ECS `healthCheck` for the API; worker heartbeat plus `healthCheck` | Heartbeat fails when Redis is closed | — | Yes |
 | SM-014 | Med | Open — Approval (Terraform) | Metric filters and alarms: job failures, revalidate failures, queue age, AI fallback, SES bounces, WAF blocks; runbook with owners | Forced failure in staging raises an alarm | SM-031 | Yes |
-| SM-015 | Med | Open | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |
+| SM-015 | Med | Fixed — Pending Verification (allowlist verified locally; `/health` stays reachable until SM-012; see fix log) | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |
 | SM-018 | Low | Open | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
 | SM-019 | Low | Open | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
 | SM-021 | Low | Open | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
@@ -483,3 +483,37 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Remaining risk / still open:**
   1. **CSP:** `script-src 'unsafe-inline'` is still in place. Tightening it (nonces, plus `require-trusted-types-for` in report-only first) is a separate change that needs a browser test pass. Tracked as the open part of this finding.
   2. The rendered `href` values have not yet been checked with Playwright end to end. That is the remaining verification item.
+
+### SM-015 — Internal public endpoints reachable through the browser proxy (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:**
+  - The `/api/v1/:path*` rewrite forwarded every API route to anyone, including the internal `/public/*` reads the web server uses: the sitemap (up to 50,000 rows), profile reads and profile metadata.
+  - CloudFront does not cache `/api/*`.
+- **Change:**
+  - `apps/web/lib/browser-api.ts` defines the routes browsers may reach. `proxy.ts`, which already handles every `/api/v1` request for SM-004, returns 404 `not_found` with `no-store` for anything else, before the rewrite.
+  - Allowed: `auth`, `drafts`, `me` (every path in `lib/api.ts` plus the data-export link) and `health`.
+  - The first segment must match exactly and case-sensitively, so encoded, mixed-case and empty segments are refused.
+  - The web server's own reads (sitemap, profile render, privacy check) call the API's internal address directly and are unaffected.
+- **Why `health` stays:**
+  - The ALB web target group's health check (`edge.tf:57`) and the deploy smoke test (`deploy.yml:72`) both use `/api/v1/health`.
+  - Blocking it now would mark every web task unhealthy.
+  - Remove it from the list together with SM-012, which needs a Terraform change and approval.
+  - Since SM-039 it is bounded to 2 s per dependency.
+- **Files changed:** `apps/web/lib/browser-api.ts` (new), `apps/web/proxy.ts`; tests `apps/web/test/browser-api.test.ts` (new) and `apps/web/test/client-ip-proxy.test.ts`. The SM-004 probes moved from `/api/v1/probe-*` to `/api/v1/me/probe-*`, because made-up first segments are now refused.
+- **Migration and infrastructure:** none.
+- **API contract:** browsers lose `/api/v1/public/*`, which the app never called.
+- **Regression tests:**
+  - **Unit (2):** allowlist decisions for normal, mixed-case, encoded, empty and look-alike segments.
+  - **Standalone production build with a mock API (2):**
+    - 12 spellings of `/public/*` and unknown routes return 404 `no-store`, and none reaches the API. These include `/API/v1`, `/Public`, `%70ublic`, `../`, `%2e%2e` and `//`; Next first redirects `//` with a 308, then refuses the normalised path.
+    - `auth`, `drafts`, `me`, `me/export` and `health` still reach the API.
+- **Commands run and results:**
+  - `apps/web` `next build` plus `vitest run`: **28/28**.
+  - With the original `proxy.ts` (temporary `git show HEAD:` copy, rebuilt, then restored and rebuilt), the e2e test **fails**: `/api/v1/public/sitemap` returned 200.
+  - **Live local stack:**
+    - `/api/v1/public/sitemap` returns 404; `/api/v1/health` 200; `/api/v1/me` 401 when signed out.
+    - `/sitemap.xml` 200, and it listed a profile about 2 s after it was switched to `indexed`, through the purge outbox.
+- **Remaining risk:**
+  1. `/api/v1/health` is still public until SM-012.
+  2. The sitemap query is still unpaginated, but it now runs only for the web server, at most once an hour plus purges. Revisit with SM-037.
+  3. Confirm on staging that CloudFront forwards these paths unchanged (AWS checklist #23).

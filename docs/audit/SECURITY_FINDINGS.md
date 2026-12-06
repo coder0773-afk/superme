@@ -366,7 +366,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-015 — Expensive public endpoints are unauthenticated, uncached and unthrottled
 
 - **Severity:** Medium.
-- **Status:** Confirmed.
+- **Status:** Confirmed, and by test on the unfixed build: `GET /api/v1/public/sitemap` through the web origin returned 200. **Remediation: Fixed — Pending Verification**: the web proxy forwards only `auth`, `drafts`, `me` and `health`; `/public/*` is no longer reachable from browsers. `/health` stays exposed until the ALB moves to a web-only check (SM-012). See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - The browser rewrite exposes the whole API (`next.config.ts:57`), and CloudFront disables caching for `/api/*` (`edge.tf:149-158`). As a result these are directly reachable by anyone:
     - `GET /api/v1/public/sitemap`: up to 50,000 rows per call (`profiles.service.ts:134-140`);

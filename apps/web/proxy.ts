@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import type { PublicProfileMetaDto } from '@superme/shared';
+import { browserApiAllowed } from '@/lib/browser-api';
 import { CLIENT_IP_HEADER, clientIpFromForwarded, trustedHops } from '@/lib/client-ip';
 import { MISSING_EPOCH, parseProfilePath, RENDER_PREFIX } from '@/lib/profile-route';
 import { API_INTERNAL } from '@/lib/site';
@@ -46,6 +47,13 @@ function forwardHeaders(req: NextRequest): Headers {
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const pass = () => NextResponse.next({ request: { headers: forwardHeaders(req) } });
+
+  // The API proxy forwards only the routes browsers need (SM-015).
+  const api = browserApiAllowed(pathname);
+  if (api === false) {
+    return NextResponse.json({ error: { code: 'not_found', message: 'Not found' } }, { status: 404, headers: { 'cache-control': 'no-store' } });
+  }
+  if (api) return pass();
 
   // The internal render route is reachable only through the rewrite below.
   if (pathname === RENDER_PREFIX || pathname.startsWith(`${RENDER_PREFIX}/`)) return missing(req);
