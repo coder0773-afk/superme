@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { createDb, drafts, eq } from '@superme/db';
+import { createDb, drafts, eq, sessions, sql, users } from '@superme/db';
 import { Redis } from 'ioredis';
 
 const TEST_DB = process.env.TEST_DATABASE_URL ?? 'postgres://superme:superme@localhost:5432/superme_test';
@@ -16,6 +16,7 @@ Object.assign(process.env, {
 const { createApp } = await import('../src/app.js');
 const { AiGateway } = await import('../src/ai/ai-gateway.js');
 const { runDraft } = await import('../src/jobs/drafts.js');
+const { resetConfig } = await import('../src/config.js');
 
 let app: NestFastifyApplication;
 const { db, pool } = createDb(TEST_DB, 2);
@@ -26,10 +27,12 @@ const STORY = 'Hi, I’m Clara Novak, a product designer in Prague. I design ban
 /** Minimal cookie jar over fastify.inject. */
 class Browser {
   jar: Record<string, string> = {};
+  /** Optional client address (as the web tier forwards it), so tests needing many sign-ins don't share one IP limit. */
+  constructor(private readonly ip?: string) {}
   async req(method: string, url: string, payload?: unknown, headers: Record<string, string> = {}) {
     const r = await app.inject({
       method: method as 'GET', url, payload: payload as never,
-      headers: { ...ORIGIN, ...(payload ? { 'content-type': 'application/json' } : {}), cookie: Object.entries(this.jar).map(([k, v]) => `${k}=${v}`).join('; '), ...headers }
+      headers: { ...ORIGIN, ...(payload ? { 'content-type': 'application/json' } : {}), ...(this.ip ? { 'x-superme-client-ip': this.ip } : {}), cookie: Object.entries(this.jar).map(([k, v]) => `${k}=${v}`).join('; '), ...headers }
     });
     for (const c of r.cookies) { if (c.value && (!c.maxAge || c.maxAge > 0) && !(c.expires && new Date(c.expires) < new Date())) this.jar[c.name] = c.value; else delete this.jar[c.name]; }
     return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
@@ -317,5 +320,61 @@ describe('profile links and photo (SM-008)', () => {
     const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link' });
     const pub = await new Browser().req('GET', `/public/profiles/${p.body.handle}`);
     expect(pub.body.content.photo).toBe('');
+  });
+});
+
+describe('session lifetime and cookie (SM-019)', () => {
+  let ipSeq = 0;
+  /** Rewrites the timestamps of every session of `email`. */
+  const age = async (email: string, set: { created: string; expires: string; lastSeen: string }) => {
+    const [u] = await db.select({ id: users.id }).from(users).where(eq(users.email, email));
+    await db.execute(sql`update sessions set created_at = now() + ${set.created}::interval, expires_at = now() + ${set.expires}::interval,
+      last_seen_at = now() + ${set.lastSeen}::interval where user_id = ${u!.id}`);
+    return u!.id;
+  };
+
+  it('a session older than 90 days is refused even though it is active and not yet expired', async () => {
+    const b = new Browser(`203.0.113.${++ipSeq}`);
+    await b.signIn('old-session@example.com');
+    await age('old-session@example.com', { created: '-91 days', expires: '+20 days', lastSeen: '-1 minute' });
+    expect((await b.req('GET', '/me')).status).toBe(401);
+  });
+
+  it('renewal never extends a session past 90 days from sign-in', async () => {
+    const b = new Browser(`203.0.113.${++ipSeq}`);
+    await b.signIn('renew-cap@example.com');
+    const uid = await age('renew-cap@example.com', { created: '-80 days', expires: '+1 day', lastSeen: '-2 hours' });
+    expect((await b.req('GET', '/me')).status).toBe(200);
+    const [s] = await db.select().from(sessions).where(eq(sessions.userId, uid));
+    const cap = s!.createdAt.getTime() + 90 * 86400_000;
+    expect(s!.expiresAt.getTime()).toBeLessThanOrEqual(cap + 1000);
+    expect(s!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 9 * 86400_000); // still renewed, up to the cap
+  });
+
+  it('with secure cookies the session cookie is __Host- prefixed, and an old-name cookie is swapped without signing out', async () => {
+    const legacy = new Browser('203.0.113.90');
+    await legacy.signIn('cookie-name@example.com'); // issued as sm_session (COOKIE_SECURE=false)
+    process.env.COOKIE_SECURE = 'true';
+    resetConfig();
+    try {
+      const fresh = new Browser('203.0.113.91');
+      await fresh.signIn('cookie-name-new@example.com');
+      expect(Object.keys(fresh.jar)).toContain('__Host-sm_session');
+      expect(fresh.jar.sm_session).toBeUndefined();
+
+      const raw = await app.inject({ method: 'GET', url: '/me', headers: { cookie: `sm_session=${legacy.jar.sm_session}` } });
+      expect(raw.statusCode).toBe(200);
+      const set = raw.cookies.find((c) => c.name === '__Host-sm_session')!;
+      expect(set.value).toBe(legacy.jar.sm_session);
+      expect([set.secure, set.httpOnly, set.path, set.domain]).toEqual([true, true, '/', undefined]);
+      expect(set.maxAge).toBeLessThanOrEqual(30 * 86400);
+      expect(raw.cookies.find((c) => c.name === 'sm_session')?.value).toBe(''); // old name cleared
+
+      expect((await legacy.req('POST', '/auth/sign-out')).status).toBe(200);
+      expect((await app.inject({ method: 'GET', url: '/me', headers: { cookie: `__Host-sm_session=${set.value}` } })).statusCode).toBe(401);
+    } finally {
+      delete process.env.COOKIE_SECURE;
+      resetConfig();
+    }
   });
 });

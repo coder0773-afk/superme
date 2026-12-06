@@ -65,7 +65,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-014 | Med | Open — Approval (Terraform) | Metric filters and alarms: job failures, revalidate failures, queue age, AI fallback, SES bounces, WAF blocks; runbook with owners | Forced failure in staging raises an alarm | SM-031 | Yes |
 | SM-015 | Med | Fixed — Pending Verification (allowlist verified locally; `/health` stays reachable until SM-012; see fix log) | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |
 | SM-018 | Low | Verified Fixed (locally; staging: real widget hostname and action, AWS #27; see fix log) | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
-| SM-019 | Low | Open | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
+| SM-019 | Low | Fixed — Pending Verification (absolute lifetime and `__Host-` cookie verified locally; re-authentication for export and delete awaits a product decision; see fix log) | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
 | SM-021 | Low | Open | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
 | SM-022 | Low | Open | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
 | SM-023 | Low | Open — Approval (Terraform) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
@@ -545,3 +545,34 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Remaining risk / staging (AWS checklist #27):**
   - Confirm that the real widget sends `action` and that siteverify returns the production hostname.
   - If staging uses Cloudflare's test keys, their answers carry a fixed test hostname and will be refused. Use a real site key for staging, with the staging domain added.
+
+### SM-019 — Session lifetime and cookie prefix (2026-12-07) — Fixed, Pending Verification (partial)
+
+- **Root cause:**
+  - `SessionService.resolve` extended `expires_at` by 30 days on every hourly touch with no ceiling, so a token in use (stolen or not) never expired.
+  - The browser cookie was fixed at 30 days and never refreshed, so the server's sliding expiry only ever benefited a replayed token.
+  - The cookie had no `__Host-` prefix, so a sibling subdomain could plant one.
+- **Change:**
+  1. **Absolute lifetime:** a session is refused 90 days (`SESSION_MAX_DAYS`) after `created_at`, however recently it was used. Renewal sets `expires_at` to the earlier of now + 30 days and `created_at` + 90 days.
+  2. **Cookie name:** with `COOKIE_SECURE=true` (production) the session cookie is `__Host-sm_session`. It is Secure, `Path=/`, with no Domain, and still `HttpOnly` and `SameSite=Lax`. Locally over http it stays `sm_session`, because browsers reject `__Host-` without HTTPS.
+  3. **Migration:** a valid `sm_session` cookie is still accepted. The same request re-issues it as `__Host-sm_session`, limited to the session's remaining server-side lifetime, and clears the old name. Sign-out clears both names.
+- **Not done (needs a product decision):** re-authentication (a fresh email code) before data export and account deletion. It adds a step to those flows.
+- **Files changed:** `apps/api/src/common/cookies.ts`, `auth/session.service.ts`, `auth/session.guard.ts`; `apps/api/test/api.test.ts` (3 tests; the test `Browser` can now carry its own client IP).
+- **Migration and infrastructure:** none; `sessions.created_at` already exists.
+- **Rollout and rollback:**
+  - Rolling out signs nobody out.
+  - Rolling **back** to a version without this change signs out anyone whose cookie was already swapped, because the old code reads only `sm_session`. They sign in again with an email code.
+  - Sessions already older than 90 days end at the next request after deploy.
+- **Regression tests:**
+  - A session created 91 days ago, used a minute ago and not yet expired gets 401.
+  - A renewal at day 80 caps `expires_at` at day 90.
+  - With secure cookies:
+    - sign-in sets `__Host-sm_session` (Secure, HttpOnly, `Path=/`, no Domain) and no `sm_session`;
+    - an old `sm_session` cookie gets 200, is re-issued under the new name with at most 30 days' max-age, and the old name is cleared;
+    - after sign-out the token is refused.
+- **Commands run and results:**
+  - `apps/api` `vitest run`: **63/63**.
+  - With the original three files (temporary `git show HEAD:` copies, restored), all **3 tests fail**: the old session was accepted, renewal ran to day 110, and there was no prefixed cookie.
+- **Remaining risk:**
+  - Re-authentication for sensitive actions is still open.
+  - Confirm on staging that browsers receive `__Host-sm_session` through CloudFront and that sessions survive a deploy (AWS checklist #29).
