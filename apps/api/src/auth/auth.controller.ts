@@ -25,7 +25,7 @@ export class AuthController {
   @Post('otp/request')
   @HttpCode(HttpStatus.OK)
   async request(@Body(new ZodPipe(RequestBody)) body: z.infer<typeof RequestBody>, @R() req: Req) {
-    await this.turnstile.check(body.turnstileToken, clientIp(req));
+    await this.turnstile.check(body.turnstileToken, clientIp(req), 'otp');
     const r = await this.otp.send(body.email, clientIp(req));
     return { ok: true, email: body.email, ...r };
   }

@@ -422,7 +422,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-018 — Turnstile fails open and is incomplete
 
-- **Status:** Confirmed.
+- **Status:** Confirmed, and by test on the unfixed code: a Cloudflare 500 page, an unreadable answer or a network error let the request through, and tokens for another hostname or form were accepted. **Remediation: Verified Fixed (locally)**: fail closed (503) with a `TURNSTILE_FAIL_OPEN` incident switch, hostname and action checked; drafts were already covered by SM-005. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:** `turnstile.service.ts:13-22` catches every non-HTTP error, including a JSON parse error on a Cloudflare 5xx page, and **allows** the request. It does not check `hostname` or `action` in the response. It is applied only to `otp/request`.
 - **Impact:** Bot protection disappears during Cloudflare incidents or when responses are malformed.
 - **Remediation:**

@@ -28,7 +28,7 @@ export class DraftsController {
   async create(@Body(new ZodPipe(CreateBody)) body: z.infer<typeof CreateBody>, @R() req: Req, @S({ passthrough: true }) res: Res) {
     // Anonymous drafts cost a model call and their cookie identity is disposable, so they need a bot check (SM-005).
     // Signed-in users are already limited per account.
-    if (!req.user) await this.turnstile.check(body.turnstileToken, clientIp(req));
+    if (!req.user) await this.turnstile.check(body.turnstileToken, clientIp(req), 'draft');
     return this.drafts.create(this.owner(req, res), body.story, body.focus, clientIp(req));
   }
 

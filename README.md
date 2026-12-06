@@ -116,7 +116,8 @@ All settings are in `.env.example`, with comments. The main ones:
 | `DEV_EXPOSE_OTP` | API | Shows the code on screen (development only) |
 | `ANTHROPIC_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS`, `AI_DAILY_CALL_BUDGET` | Worker | AI drafting; empty key means the offline drafter. `AI_DAILY_CALL_BUDGET` (default 2000) caps model calls per UTC day; beyond it drafts use the offline drafter and an alarm fires |
 | `EMAIL_TRANSPORT`, `EMAIL_FROM`, `AWS_REGION` | Worker | `console` logs emails; `ses` sends them |
-| `TURNSTILE_SECRET`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | API, web | Bot check on sign-in (required in production) |
+| `TURNSTILE_SECRET`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | API, web | Bot check on sign-in codes and anonymous drafts (required in production). Tokens must match the site hostname and the form's action |
+| `TURNSTILE_FAIL_OPEN` | API | `false` (default): refuse bot-checked requests while Cloudflare is unreachable. `true`: admit them, for use during a Cloudflare incident |
 | `REVALIDATE_SECRET`, `WEB_INTERNAL_URL` | Worker, web | Lets the worker purge cached pages |
 | `CLOUDFRONT_DISTRIBUTION_ID` | Worker | Purges profiles at the CDN edge (production) |
 | `API_INTERNAL_URL`, `NEXT_PUBLIC_SITE_URL` | Web | Where the web server reaches the API; the public site URL |

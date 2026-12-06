@@ -20,6 +20,8 @@ const Env = z.object({
   EMAIL_FROM: z.string().default('Super Me <hello@superme.in>'),
   AWS_REGION: z.string().default('ap-south-1'),
   TURNSTILE_SECRET: z.string().default(''),
+  /** Admit requests when Cloudflare's check can't be reached (SM-018). Default: refuse them. An incident switch. */
+  TURNSTILE_FAIL_OPEN: bool,
   WEB_INTERNAL_URL: z.string().default('http://localhost:3000'),
   REVALIDATE_SECRET: z.string().default(''),
   SENTRY_DSN: z.string().default(''),

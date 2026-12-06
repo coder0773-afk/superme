@@ -64,7 +64,7 @@ export function AuthForm({ mode, initialEmail = '', onDone }: Props) {
           <label className="label" htmlFor="au-email">Email address</label>
           <div className="input-icon"><Mail /><input className="input" id="au-email" type="email" autoComplete="email" value={email} onChange={(e) => { setEmail(e.target.value.trim()); setErr(''); }} placeholder="you@example.com" /></div>
         </div>
-        <Turnstile onToken={onToken} />
+        <Turnstile action="otp" onToken={onToken} />
         {err && <p className="inline-err" role="alert"><CircleAlert />{err}</p>}
         <button className="btn btn-primary btn-lg auth-btn" type="submit" disabled={busy}>{busy ? 'Sending code…' : mode === 'signin' ? 'Send sign-in code' : 'Send verification code'}</button>
         <p className="auth-note"><Lock /> We’ll email you a 6-digit code. No password to remember.</p>

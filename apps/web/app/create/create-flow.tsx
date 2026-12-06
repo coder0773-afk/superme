@@ -179,7 +179,7 @@ export function CreateFlow() {
               <button className="composer-go" onClick={generate} disabled={!!busy}><Orb size={18} mono="#fff" />Generate my profile<span>1/3</span></button>
             </div>
           </div>
-          {!me?.user && <Turnstile key={botKey} onToken={onBotToken} />}
+          {!me?.user && <Turnstile key={botKey} action="draft" onToken={onBotToken} />}
           <ErrBox />
         </div><aside className="write-side">
           <div className="nudges"><span className="small muted">Not sure what to write? Tap to add:</span>
