@@ -48,7 +48,7 @@ export async function sendEmail(job: EmailJob): Promise<void> {
     // Never log the subject: for OTP mail it contains the code (SM-006). Local development has no inbox, so only
     // there does the console transport print the code; production refuses this transport (config.ts).
     const dev = config().NODE_ENV === 'development' && job.template === 'otp' ? ` code=${otpCodeOf(job)}` : '';
-    console.log(`[email] to=${job.to} template=${job.template}${dev}`);
+    console.log(`[email]${job.rid ? ` rid=${job.rid}` : ''} to=${job.to} template=${job.template}${dev}`);
     return;
   }
   ses ??= new SESv2Client({ region: config().AWS_REGION });

@@ -17,7 +17,7 @@ export async function runDraft(db: Db, ai: AiGateway, job: Pick<Job<DraftJob>, "
       inputTokens: r.inputTokens ?? null, outputTokens: r.outputTokens ?? null, latencyMs: r.latencyMs, updatedAt: new Date()
     }).where(eq(drafts.id, d.id));
     // Story text is never logged: only sizes, model and timing.
-    console.log(JSON.stringify({ msg: 'draft.ready', draft: d.id, kind: job.data.kind, model: r.model, in: r.inputTokens, out: r.outputTokens, ms: r.latencyMs }));
+    console.log(JSON.stringify({ msg: 'draft.ready', rid: job.data.rid, draft: d.id, kind: job.data.kind, model: r.model, in: r.inputTokens, out: r.outputTokens, ms: r.latencyMs }));
     return 'ok';
   } catch (e) {
     const last = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
@@ -30,7 +30,7 @@ export async function runDraft(db: Db, ai: AiGateway, job: Pick<Job<DraftJob>, "
         error: job.data.kind === 'refine' ? 'We couldn’t apply that change right now. Try again in a minute, or edit the fields directly.' : null,
         model: 'local-rules-fallback'
       }).where(eq(drafts.id, d.id));
-      console.error(JSON.stringify({ msg: 'draft.fallback', draft: d.id, err: (e as Error).message }));
+      console.error(JSON.stringify({ msg: 'draft.fallback', rid: job.data.rid, draft: d.id, err: (e as Error).message }));
       return 'fallback';
     }
     await db.update(drafts).set({ status: 'queued', updatedAt: new Date() }).where(eq(drafts.id, d.id));

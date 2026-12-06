@@ -584,7 +584,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-031 — Observability plumbing
 
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Verified Fixed (locally)** for correlation IDs: the web tier mints `x-request-id`, the API logs and returns it and stamps it into job data as `rid`, and worker logs carry it. Sentry is left optional (not added); see the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `sentry.ts` imports `@sentry/node` dynamically, but the package is not a dependency, so Sentry is off.
   - No request or job correlation ID is passed web → API → worker. Fastify's `reqId` stays local.

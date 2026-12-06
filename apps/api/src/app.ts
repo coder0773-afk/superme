@@ -7,6 +7,7 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@n
 import type { FastifyReply } from 'fastify';
 import { AppModule } from './app.module.js';
 import { config } from './config.js';
+import { currentRequestId, requestContext, requestIdFrom, REQUEST_ID_HEADER } from './common/request-context.js';
 
 /** Postgres SQLSTATEs that mean "cancelled or the server is going away", not a bug in the query. */
 const PG_UNAVAILABLE = new Set(['57014', '57P01', '57P02', '57P03', '53300', '08000', '08001', '08003', '08006']);
@@ -47,10 +48,10 @@ class ErrorFilter implements ExceptionFilter {
     }
     if (dependencyDown(e)) {
       // Expected during a Redis or Postgres outage or failover: a short, retryable answer (SM-039).
-      this.log.warn(`dependency unavailable: ${(e as Error).message}`);
+      this.log.warn(`[req ${currentRequestId() ?? "-"}] dependency unavailable: ${(e as Error).message}`);
       return res.status(503).header('Retry-After', '5').send({ error: { code: 'unavailable', message: 'We’re having trouble right now. Please try again in a moment.' } });
     }
-    this.log.error(e instanceof Error ? e.stack ?? e.message : String(e));
+    this.log.error(`[req ${currentRequestId() ?? "-"}] ${e instanceof Error ? e.stack ?? e.message : String(e)}`);
     return res.status(500).send({ error: { code: 'internal', message: 'Something went wrong on our side. Please try again.' } });
   }
 }
@@ -65,12 +66,21 @@ export async function createApp(): Promise<NestFastifyApplication> {
     // Upper bound for receiving a whole request (SM-039). Handlers themselves are bounded by the Redis and Postgres
     // timeouts in infra.module.ts.
     requestTimeout: 30_000,
+    // Correlation id (SM-031): the web tier's x-request-id when well-formed, else a fresh UUID. Logged as reqId.
+    genReqId: (req: { headers: Record<string, string | string[] | undefined> }) => requestIdFrom(req.headers[REQUEST_ID_HEADER]),
     logger: c.NODE_ENV === 'test' ? false : { level: c.NODE_ENV === 'production' ? 'info' : 'warn', redact: ['req.headers.cookie', 'req.headers.authorization'] }
   });
   const app = await NestFactory.create<NestFastifyApplication>(AppModule, adapter, { logger: c.NODE_ENV === 'test' ? ['error'] : undefined });
   const f = app.getHttpAdapter().getInstance();
   await f.register(cookie as never, { secret: c.COOKIE_SECRET } as never);
   await f.register(helmet as never, { contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: 'same-site' } } as never);
+
+  // Make the request id available to everything the request triggers (queue producers stamp it into jobs), and
+  // return it so a user-reported error can be found in the logs (SM-031).
+  f.addHook('onRequest', (req, reply, done) => {
+    reply.header(REQUEST_ID_HEADER, req.id);
+    requestContext.run({ requestId: req.id }, done);
+  });
 
   // CSRF defence on top of SameSite=Lax cookies: state-changing requests must come from our own origin.
   const allowed = new URL(c.APP_ORIGIN).origin;

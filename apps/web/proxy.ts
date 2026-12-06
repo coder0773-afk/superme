@@ -41,6 +41,9 @@ function forwardHeaders(req: NextRequest): Headers {
   h.delete(CLIENT_IP_HEADER);
   const ip = clientIpFromForwarded(req.headers.get('x-forwarded-for'), HOPS);
   if (ip) h.set(CLIENT_IP_HEADER, ip);
+  // Correlation id for the API's logs and the jobs it queues (SM-031). Always minted here, never taken from the
+  // browser, so a client cannot plant ids in the logs.
+  h.set('x-request-id', crypto.randomUUID());
   return h;
 }
 

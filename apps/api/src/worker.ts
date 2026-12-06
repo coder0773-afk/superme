@@ -67,7 +67,7 @@ const workers = [
   new Worker<RevalidateJob>(QUEUE.revalidate, runRevalidate, { connection, concurrency: 4 }),
   new Worker(QUEUE.maintenance, runMaintenance, { connection, concurrency: 1 })
 ];
-for (const w of workers) w.on('failed', (job, err) => console.error(JSON.stringify({ msg: 'job.failed', queue: w.name, id: job?.id, attempts: job?.attemptsMade, err: err.message })));
+for (const w of workers) w.on('failed', (job, err) => console.error(JSON.stringify({ msg: 'job.failed', queue: w.name, id: job?.id, rid: (job?.data as { rid?: string } | undefined)?.rid, attempts: job?.attemptsMade, err: err.message })));
 
 const queues = createQueues(connection);
 await queues.maintenance.upsertJobScheduler('hourly-cleanup', { every: 3600_000 }, { name: 'cleanup' });

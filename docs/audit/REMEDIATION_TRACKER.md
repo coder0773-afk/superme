@@ -70,7 +70,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-022 | Low | Open | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
 | SM-023 | Low | Open — Approval (Terraform) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
 | SM-027 | Low | Fixed — Pending Verification (mocked-model tests pass; one real-model call to confirm the schema is accepted; see fix log) | Strict nested tool schema; escape delimiter tags; cost per job | Injection and malformed-output tests (mocked model) | — | No |
-| SM-031 | Info | Open | Request and job correlation IDs; optional Sentry with scrubbing | Log line carries `request_id` end to end | — | No |
+| SM-031 | Info | Verified Fixed (locally; Sentry left optional, see fix log) | Request and job correlation IDs; optional Sentry with scrubbing | Log line carries `request_id` end to end | — | No |
 | SM-039 | Med | Verified Fixed (locally; failover timing on staging, AWS #7; see fix log) | Finite Redis retries and `commandTimeout` for the API client (BullMQ keeps `null`); pg `connectionTimeoutMillis` and `statement_timeout`; Fastify `requestTimeout`; web fetch timeouts; bounded readiness probe | Redis or Postgres stopped gives 503 within N s on `otp/request` and `/health` | — | No |
 | SM-042 | Info | Verified Fixed (locally; retention still follows SM-033; see fix log) | Audit `profile.update`, `user.export`, session revocations and `otp.lockout`; write security events inside the transaction | One audit row per action, with no content values | SM-033 | No |
 
@@ -700,3 +700,27 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - `apps/api` `vitest run`: **76/76**.
   - With the original six files (temporary `git show HEAD:` copies, restored), all **3 tests fail**.
 - **Remaining risk:** `audit_log` has no retention or size bound yet. That needs the retention decision in SM-033 and the batched cleanup in SM-037.
+
+### SM-031 — Observability plumbing: correlation IDs (2026-12-07) — Verified Fixed (locally)
+
+- **Root cause:** nothing tied a browser request to the API's log lines or to the worker jobs it queued. Fastify's request id stayed inside one process and was not returned.
+- **Change:**
+  1. **Web tier (`apps/web/proxy.ts`):** every proxied `/api/v1/*` request gets a fresh `x-request-id` (`crypto.randomUUID()`), overwriting anything the browser sent, so clients cannot plant ids in the logs.
+  2. **API (`common/request-context.ts`, `app.ts`):**
+     - Fastify's `genReqId` uses the incoming id only if it matches `^[A-Za-z0-9-]{8,64}$`, otherwise a new UUID. Fastify's own log lines therefore carry it as `reqId`.
+     - Every response, including errors, returns `x-request-id`, so a user-reported failure can be found in the logs.
+     - An `AsyncLocalStorage` holds the id for the request; the error filter's warning and error lines start with `[req <id>]`.
+  3. **Queues (`infra/queues.ts`):** jobs added during a request get `rid` in their data (drafts, email, revalidate). Jobs added outside a request (schedulers) are not stamped. `rid` is optional on every job type, so jobs queued by the previous version still run.
+  4. **Worker:** `job.failed`, `draft.ready`, `draft.fallback` and the console email line include `rid`.
+- **Not done:** Sentry stays optional and is not added as a dependency. If it is wanted, add `@sentry/node` with `sendDefaultPii: false` and a `beforeSend` scrubber (a product and cost decision).
+- **Files changed:** `apps/api/src/common/request-context.ts` (new), `app.ts`, `infra/queues.ts`, `jobs/drafts.ts`, `jobs/email.ts`, `worker.ts`; `apps/web/proxy.ts`; tests in `apps/api/test/api.test.ts` (2) and `apps/web/test/client-ip-proxy.test.ts` (1).
+- **Migration and infrastructure:** none. CloudWatch log queries can now filter on `reqId`/`rid` (feeds the alarms in SM-014).
+- **Regression tests:**
+  - Responses (including a 404) carry an id; a well-formed incoming id is kept; short, oversized, HTML and spaced values are replaced.
+  - A draft created with `x-request-id: corr-draft-0001` queues a job whose `data.rid` is that id; a job added outside a request has no `rid`.
+  - Through the built web server: the API receives a UUID minted by the web tier, not the planted `x-request-id`, and two requests get different ids.
+- **Commands run and results:**
+  - `apps/api` `tsc --noEmit` clean; `vitest run`: **78/78**.
+  - `apps/web` `tsc --noEmit` clean; `next build`; `vitest run`: **29/29**.
+  - With the original `app.ts`, `queues.ts` and `proxy.ts` (temporary `git show HEAD:` copies, web rebuilt, then restored and rebuilt), all **3 new tests fail**.
+- **Remaining risk:** logs are plain `console` JSON plus Nest text lines, not one structured format; a log-format pass belongs with SM-014.

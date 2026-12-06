@@ -17,6 +17,7 @@ const { createApp } = await import('../src/app.js');
 const { AiGateway } = await import('../src/ai/ai-gateway.js');
 const { runDraft } = await import('../src/jobs/drafts.js');
 const { resetConfig } = await import('../src/config.js');
+const { QUEUES } = await import('../src/infra/tokens.js');
 
 let app: NestFastifyApplication;
 const { db, pool } = createDb(TEST_DB, 2);
@@ -494,5 +495,42 @@ describe('audit trail (SM-042)', () => {
     } finally {
       await db.execute(sql`alter table audit_log drop constraint audit_test_block`);
     }
+  });
+});
+
+describe('request correlation id (SM-031)', () => {
+  const ID = /^[A-Za-z0-9-]{8,64}$/;
+  it('every response carries an id; a well-formed incoming one is kept, anything else replaced', async () => {
+    const a = await app.inject({ method: 'GET', url: '/health' });
+    expect(a.headers['x-request-id']).toMatch(ID);
+    const b = await app.inject({ method: 'GET', url: '/health' });
+    expect(b.headers['x-request-id']).not.toBe(a.headers['x-request-id']);
+    const kept = await app.inject({ method: 'GET', url: '/health', headers: { 'x-request-id': 'web-0123456789abcdef' } });
+    expect(kept.headers['x-request-id']).toBe('web-0123456789abcdef');
+    for (const bad of ['short', 'has space in it ok', '<script>alert(1)</script>', 'x'.repeat(200), 'a b-0123456789']) {
+      const r = await app.inject({ method: 'GET', url: '/health', headers: { 'x-request-id': bad } });
+      expect(r.headers['x-request-id']).toMatch(ID);
+      expect(r.headers['x-request-id']).not.toBe(bad);
+    }
+    // Error responses carry it too, so a user-reported failure can be found in the logs.
+    const err = await app.inject({ method: 'GET', url: '/no-such-route' });
+    expect(err.statusCode).toBe(404);
+    expect(err.headers['x-request-id']).toMatch(ID);
+  });
+
+  it('a job queued by a request carries that request’s id, and no other', async () => {
+    const queues = app.get(QUEUES) as import('../src/infra/queues.js').Queues;
+    const r = await app.inject({
+      method: 'POST', url: '/drafts', payload: { story: STORY, focus: 'both' },
+      headers: { ...ORIGIN, 'content-type': 'application/json', 'x-superme-client-ip': '192.0.2.131', 'x-request-id': 'corr-draft-0001' }
+    });
+    expect(r.statusCode).toBe(201);
+    const jobs = await queues.drafts.getJobs(['waiting', 'prioritized', 'delayed', 'active', 'completed', 'failed']);
+    const mine = jobs.find((j) => j.data.draftId === JSON.parse(r.body).id);
+    expect(mine?.data.rid).toBe('corr-draft-0001');
+    // Outside a request (worker schedulers, scripts) nothing is stamped.
+    const j = await queues.drafts.add('generate', { draftId: '00000000-0000-0000-0000-000000000000', kind: 'generate' });
+    expect(j.data.rid).toBeUndefined();
+    await j.remove();
   });
 });

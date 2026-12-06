@@ -66,6 +66,19 @@ describe('client IP forwarded to the API (SM-004)', () => {
   });
 });
 
+describe('request correlation id (SM-031)', () => {
+  it('the API gets a fresh id minted by the web tier, never the one the browser sent', async () => {
+    await call('/api/v1/me/probe-rid-1', { 'x-request-id': 'planted-by-client-0001' });
+    await call('/api/v1/me/probe-rid-2', {});
+    const a = seen.get('/me/probe-rid-1')?.['x-request-id'];
+    const b = seen.get('/me/probe-rid-2')?.['x-request-id'];
+    expect(a).toMatch(/^[0-9a-f-]{36}$/);
+    expect(b).toMatch(/^[0-9a-f-]{36}$/);
+    expect(a).not.toBe('planted-by-client-0001');
+    expect(a).not.toBe(b);
+  });
+});
+
 describe('browser access to the API is limited to the routes the app uses (SM-015)', () => {
   const xff = { 'x-forwarded-for': '203.0.113.7, 198.51.100.1' };
   it('internal public reads are not reachable through the web origin, in any spelling', async () => {
