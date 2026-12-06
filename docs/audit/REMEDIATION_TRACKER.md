@@ -725,7 +725,7 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - With the original `app.ts`, `queues.ts` and `proxy.ts` (temporary `git show HEAD:` copies, web rebuilt, then restored and rebuilt), all **3 new tests fail**.
 - **Remaining risk:** logs are plain `console` JSON plus Nest text lines, not one structured format; a log-format pass belongs with SM-014.
 
-### SM-028 (part 1 of 2) — Secret scanning in CI (2026-12-07) — In Progress
+### SM-028 (part 1) — Secret scanning in CI (2026-12-07) — In Progress
 
 - **Root cause:** CI ran build and tests only; nothing stopped a committed secret.
 - **Change:** a new `secrets` job in `.github/workflows/ci.yml`, running next to `test` on every pull request and push to `main`:
