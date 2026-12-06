@@ -49,7 +49,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 |---|---|---|---|---|---|---|
 | SM-008 | Med | Open | URL, email and phone refinements in `ProfileContentSchema`; reject client `photo`; plan CSP tightening (report-only first) | Unit: bad schemes rejected; API: 400 on `PUT /me/profile` and `/drafts/:id`; e2e: rendered `href` values are safe | — | No |
 | SM-009 | Med | Open — Approval (product) | Stop auto-publishing the account email, or make it an explicit opt-in | Publish with no contact email gives an empty public email | — | No |
-| SM-010 | Med | Open | Check the code before the consent check; identical responses for known and unknown emails | Same status and code for both | SM-003 | No |
+| SM-010 | Med | Verified Fixed (locally; see fix log) | Check the code before the consent check; identical responses for known and unknown emails | Same status and code for both | SM-003 | No |
 | SM-011 | Med | Open — Approval (product) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
 | SM-025 | Low | Open | Forward migration: FK on `published_version_id`, trigger blocking version `UPDATE`; conflict-safe handle and profile inserts | Concurrent publish gives 200 or 409, never 500; version `UPDATE` raises | P-3 | No |
 | SM-026 | Low | Open — Approval (expiry semantics) | Extend expiry on claim; batched cleanup; stuck-draft sweeper; refine `jobId` | Stuck draft is recovered; duplicate job ignored | — | No |
@@ -433,3 +433,26 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - Real ElastiCache and RDS failover timings still need checking on staging (AWS checklist #7).
   - 10 s is a guess at a safe statement ceiling. Revisit it with real query timings (SM-036).
   - Requests in flight during a blip fail with 503 rather than waiting. That is intended.
+
+### SM-010 — Email enumeration through `consent_required` (2026-12-06) — Verified Fixed (locally)
+
+- **Root cause:** `AuthController.verify` looked the account up before checking the code, so a wrong code revealed whether an email had an account.
+- **Change:**
+  - Without consent flags, the code is checked first, in a new "confirm only" mode of the atomic verify script (wrong tries still count). Only after a correct code is the account looked up.
+    - A new account gets `consent_required`, and the code stays usable.
+    - An existing account then uses the code up with the normal atomic call, so the code still works only once.
+  - With consent flags the flow is unchanged: one atomic verify.
+  - The wrong-code path no longer queries the database, so its timing no longer depends on whether the account exists.
+  - `otp/request` never looked accounts up, so code requests already answered the same for every email.
+- **Product behaviour:**
+  - The web form (`AuthForm.tsx`) already handles `consent_required` by showing the consent box and resending the same code, so the experience is unchanged.
+  - The only difference: someone new who types a **wrong** code is told it is wrong before being asked for consent.
+- **Files changed:** `apps/api/src/auth/auth.controller.ts`, `auth/otp.service.ts` (`consume` option); `apps/api/test/api.test.ts` (2 tests).
+- **Regression tests:**
+  - A wrong code for a known and an unknown email gives identical status and body.
+  - A new account gets `consent_required` after a correct code; the same code then signs in once and is refused a second time.
+  - The existing consent tests and the SM-003 OTP tests still pass.
+- **Commands run and results:**
+  - `apps/api` `vitest run`: **54/54**.
+  - With the original controller and OTP service (temporary `git show HEAD:` copies, restored), the enumeration test **fails**.
+- **Remaining risk:** accounts that need consent and those that don't still differ, but only after a correct code, which only the inbox owner has.

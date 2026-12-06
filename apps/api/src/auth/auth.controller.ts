@@ -34,11 +34,18 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   async verify(@Body(new ZodPipe(OtpVerifyBody)) body: z.infer<typeof OtpVerifyBody>, @R() req: Req, @S({ passthrough: true }) res: Res) {
     const consented = body.acceptTerms === true && body.ageConfirmed === true;
-    // New accounts must accept the notice and confirm 18+. Checked before the code is used up.
-    if (!consented && !(await this.auth.userExists(body.email))) {
-      throw apiError(HttpStatus.BAD_REQUEST, 'consent_required', 'Please accept the terms and privacy notice, and confirm you’re 18 or older.');
+    if (consented) {
+      await this.otp.verify(body.email, body.code, clientIp(req));
+    } else {
+      // The code is checked BEFORE looking the account up, so a wrong guess gets the same answer whether or not the
+      // email has an account (SM-010). A correct code is only confirmed here, not used up: a new account must
+      // first accept the notice and confirm 18+, and then sends the same code again.
+      await this.otp.verify(body.email, body.code, clientIp(req), { consume: false });
+      if (!(await this.auth.userExists(body.email))) {
+        throw apiError(HttpStatus.BAD_REQUEST, 'consent_required', 'Please accept the terms and privacy notice, and confirm you’re 18 or older.');
+      }
+      await this.otp.verify(body.email, body.code, null);
     }
-    await this.otp.verify(body.email, body.code, clientIp(req));
     const r = await this.auth.signIn(body.email, req.cookies?.[ANON_COOKIE], clientIp(req), userAgent(req), consented);
     if (!r) throw apiError(HttpStatus.FORBIDDEN, 'account_unavailable', 'This account can’t sign in. Contact support.');
     setSessionCookie(res, r.token);

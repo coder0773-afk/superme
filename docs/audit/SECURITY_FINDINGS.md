@@ -290,7 +290,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-010 — Email enumeration through `consent_required`
 
 - **Severity:** Medium.
-- **Status:** Confirmed.
+- **Status:** Confirmed, and by test on the unfixed code: a wrong code for an unknown email returned `consent_required` but `wrong_code` for a known one. **Remediation: Verified Fixed (locally)**: the code is checked before the account lookup. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:** `auth.controller.ts:38-40` checks `userExists(email)` **before** checking the code. If an unknown email is sent without the consent flags, the response is `consent_required`. If a known email is sent, the response is `code_expired` or `wrong_code`. No code and no Turnstile check are needed.
 - **Scenario:** Script `POST /auth/otp/verify {email, code:"000000"}` across an email list to find out who has a Super Me account.
 - **Impact:** Reveals membership of a personal-profile service, and helps phishing.

@@ -14,7 +14,8 @@ type Stored = { h: string; attempts: number; sentAt: number };
 /**
  * Checks a code in ONE atomic step (SM-003, SM-020): Redis runs the script without interleaving other commands,
  * so concurrent guesses are counted one by one and a correct code can be used exactly once.
- * KEYS[1] = otp key; ARGV[1] = HMAC of the submitted code; ARGV[2] = max wrong tries.
+ * KEYS[1] = otp key; ARGV[1] = HMAC of the submitted code; ARGV[2] = max wrong tries;
+ * ARGV[3] = '1' to use the code up on a match, '0' to only confirm it (wrong tries still count).
  * Returns 'expired' | 'locked' | 'ok' | 'wrong:<attempts so far>'.
  * Comparing HMACs with Lua `==` is not constant-time; that leaks nothing useful, because the attacker cannot
  * compute the HMAC of a guess without the server key.
@@ -25,7 +26,10 @@ if not raw then return 'expired' end
 local s = cjson.decode(raw)
 local max = tonumber(ARGV[2])
 if s.attempts >= max then redis.call('DEL', KEYS[1]); return 'locked' end
-if s.h == ARGV[1] then redis.call('DEL', KEYS[1]); return 'ok' end
+if s.h == ARGV[1] then
+  if ARGV[3] == '1' then redis.call('DEL', KEYS[1]) end
+  return 'ok'
+end
 s.attempts = s.attempts + 1
 local ttl = redis.call('PTTL', KEYS[1])
 if ttl <= 0 then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1], cjson.encode(s), 'PX', ttl) end
@@ -67,10 +71,14 @@ export class OtpService {
     return { resendIn: LIMITS.otpResendSeconds, ...(config().DEV_EXPOSE_OTP ? { devCode: code } : {}) };
   }
 
-  /** Checks the code atomically. Deleted on success (single use), and on the first try after max wrong tries. */
-  async verify(email: string, code: string, ip: string | null): Promise<void> {
+  /**
+   * Checks the code atomically. On a match it is deleted (single use) unless `consume` is false, which only
+   * confirms it so the caller can ask for consent first (SM-010). Deleted on the first try after max wrong tries.
+   * Pass `ip` null to skip the per-IP count, for a second call within one request.
+   */
+  async verify(email: string, code: string, ip: string | null, { consume = true } = {}): Promise<void> {
     if (ip) await this.limits.hit(`otp:verify:ip:${ip}`, LIMITS.otpVerifyPerIpPerHour, 3600);
-    const r = String(await this.redis.eval(VERIFY_SCRIPT, 1, this.key(email), this.digest(email, code), LIMITS.otpMaxAttempts));
+    const r = String(await this.redis.eval(VERIFY_SCRIPT, 1, this.key(email), this.digest(email, code), LIMITS.otpMaxAttempts, consume ? '1' : '0'));
     if (r === 'ok') return;
     if (r === 'expired') throw apiError(HttpStatus.BAD_REQUEST, 'code_expired', 'That code has expired. Ask for a new one.');
     if (r === 'locked') throw apiError(HttpStatus.BAD_REQUEST, 'too_many_attempts', 'Too many wrong tries. Ask for a new code.');

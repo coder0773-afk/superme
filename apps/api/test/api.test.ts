@@ -208,6 +208,30 @@ describe('auth', () => {
     const r = await c.req('POST', '/auth/otp/request', { email: 'back@example.com' });
     expect((await c.req('POST', '/auth/otp/verify', { email: 'back@example.com', code: r.body.devCode })).status).toBe(200);
   });
+  it('a wrong code gets the same answer whether or not the email has an account (SM-010)', async () => {
+    const owner = new Browser();
+    await owner.signIn('enum-known@example.com');
+    const probe = async (email: string) => {
+      const b = new Browser();
+      const r = await b.req('POST', '/auth/otp/request', { email });
+      const wrong = r.body.devCode === '111111' ? '222222' : '111111';
+      const v = await b.req('POST', '/auth/otp/verify', { email, code: wrong });
+      return { status: v.status, error: v.body.error };
+    };
+    const known = await probe('enum-known@example.com');
+    const unknown = await probe('enum-unknown@example.com');
+    expect(known).toEqual(unknown);
+    expect(known.error.code).toBe('wrong_code');
+  });
+  it('a new account is asked for consent only after a correct code, and that code still works once (SM-010)', async () => {
+    const b = new Browser();
+    const r = await b.req('POST', '/auth/otp/request', { email: 'enum-new@example.com' });
+    const ask = await b.req('POST', '/auth/otp/verify', { email: 'enum-new@example.com', code: r.body.devCode });
+    expect([ask.status, ask.body.error.code]).toEqual([400, 'consent_required']);
+    const body = { email: 'enum-new@example.com', code: r.body.devCode, acceptTerms: true, ageConfirmed: true };
+    expect((await b.req('POST', '/auth/otp/verify', body)).status).toBe(200);
+    expect((await new Browser().req('POST', '/auth/otp/verify', body)).body.error.code).toBe('code_expired');
+  });
   it('blocks cross-site writes and unauthenticated reads', async () => {
     const b = new Browser();
     expect((await b.req('POST', '/drafts', { story: STORY }, { origin: 'https://evil.example' })).status).toBe(403);
