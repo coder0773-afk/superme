@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit",
     "e2e": "playwright test",
     "test": "vitest run",
-    "test:privacy": "next build && vitest run test/privacy-cache.test.ts"
+    "test:privacy": "next build && vitest run test/privacy-cache.test.ts",
+    "test:standalone": "next build && vitest run"
   },
   "dependencies": {
     "@superme/shared": "workspace:*",

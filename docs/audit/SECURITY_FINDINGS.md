@@ -54,6 +54,7 @@ Audit date: 2026-12-06. Stage 1, read-only. No application code, migrations, Ter
 | SM-040 | Low | Confirmed | API and worker share one IAM role and one set of secrets |
 | SM-041 | Informational | Confirmed | Encryption uses AWS-managed keys only; logs and SNS are not encrypted with a customer-managed key |
 | SM-042 | Informational | Confirmed | Audit trail covers only 4 kinds of action |
+| SM-043 | High | Confirmed (local); deployed image to verify | The production web image proxies `/api/v1` to `localhost:4000`: the rewrite destination is fixed at build time and the image is built without `API_INTERNAL_URL` |
 
 Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
@@ -148,7 +149,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-004 — Client IP is spoofable through `X-Forwarded-For`
 
 - **Severity:** High. It enables SM-005, and it weakens SM-003 limits and consent evidence.
-- **Status:** Confirmed in code and configuration. The exact header chain at runtime still needs to be observed.
+- **Status:** Confirmed in code and configuration, and by test: on the unfixed code, 21 code requests with rotating `X-Forwarded-For` all succeeded (limit 20). **Remediation: Fixed — Pending Verification.** Local tests pass; the real CloudFront → ALB header chain (2 trusted hops) still has to be confirmed on staging (AWS checklist #4). See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** `apps/api/src/app.ts:37`, `apps/api/src/common/request.ts:6`, Terraform edge.
 - **Evidence:**
   - `trustProxy: true` makes Fastify trust **every** hop and use the **left-most** `X-Forwarded-For` address as `req.ip`.
@@ -698,3 +699,23 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 | Markdown or rich text | Not applicable | All profile text is rendered as React text nodes. There is no HTML or markdown rendering, so no allowlist HTML sanitiser is needed. The remaining risk is URLs only (SM-008). |
 | SQL injection | No issue | All queries go through Drizzle builders or tagged `sql` templates (parameterised). There is no `sql.raw`. |
 | Route 53 | No issue | Alias records only; DNS validation records for ACM; SPF, DKIM and DMARC for SES. |
+
+## Addendum — found during remediation (2026-12-06)
+
+### SM-043 — Production web image proxies `/api/v1` to `localhost:4000` (High)
+
+- **Status:** Confirmed locally: a standalone build ignores `API_INTERNAL_URL` at runtime. No AWS environment exists yet, so nothing deployed is affected; it would break the first deploy (AWS checklist #23).
+- **Component:** `apps/web/next.config.ts` (`rewrites`), `apps/web/Dockerfile`, `.github/workflows/deploy.yml:39-40`.
+- **Evidence:**
+  - `next.config.ts` builds the rewrite destination from `process.env.API_INTERNAL_URL ?? 'http://localhost:4000'`. Next.js evaluates `rewrites()` during `next build` and stores the result in `.next/routes-manifest.json` and `required-server-files.json`. The standalone server does not evaluate it again at startup.
+  - `apps/web/Dockerfile` has no `API_INTERNAL_URL` build argument, and `deploy.yml` passes only `NEXT_PUBLIC_SITE_URL` and `NEXT_PUBLIC_TURNSTILE_SITE_KEY`. So the image's manifest says `"destination": "http://localhost:4000/:path*"`.
+  - The ECS task definition sets `API_INTERNAL_URL=http://api:4000` at runtime (`ecs.tf:144`). That value is used by server-side `fetch` (`lib/site.ts`), but **not** by the rewrite.
+  - Reproduced: a standalone server started with `API_INTERNAL_URL=http://127.0.0.1:4977` sent `/api/v1/me` to `localhost:4000` and returned **500**. The mock API on 4977 received nothing.
+- **Scenario:** After the first deploy, every browser call through `/api/v1/*` fails with 500: drafting, sign-in, publishing, the editor and account actions. Server-rendered public profiles still work, which can hide the outage from a quick look. CI does not catch it because CI builds with `API_INTERNAL_URL=http://localhost:4000` and runs the API there.
+- **Impact:** All write and sign-in functionality is down in production. Availability only; no data exposure.
+- **Remediation** (needs approval because it changes the build or deploy workflow):
+  - **Option A**, smallest: add `ARG API_INTERNAL_URL=http://api:4000` (and the matching `ENV`) to the build stage of `apps/web/Dockerfile`, and/or `--build-arg` in `deploy.yml`. The image is then tied to the Service Connect name, which is the same in every environment.
+  - **Option B**, runtime-configurable: proxy `/api/v1/*` from a route handler or `proxy.ts` using `API_INTERNAL_URL` at request time, with a body size limit and header allowlist. This is more code and needs its own tests.
+  - Either way, add a post-deploy smoke test that calls `/api/v1/health` (or `GET /api/v1/me`) through CloudFront (SM-017).
+- **Regression test:** a test that builds the image (or runs `next build` with production build arguments) and asserts the routes manifest destination is `http://api:4000`. A deploy smoke test that calls an API route through the site URL.
+- **AWS access needed:** Not for the fix. Yes, to confirm the currently deployed image (if any) and for the smoke test.

@@ -143,11 +143,11 @@ Web-only route: `POST /api/revalidate`, which needs a secret header (constant-ti
 | Severity | Count | IDs |
 |---|---|---|
 | Critical | 1 | SM-001 |
-| High | 4 | SM-002, SM-003, SM-004, SM-005 |
+| High | 5 | SM-002, SM-003, SM-004, SM-005, SM-043 (found during remediation) |
 | Medium | 14 | SM-006 to SM-017, SM-034, SM-039 |
 | Low | 17 | SM-018 to SM-030, SM-035 to SM-037, SM-040 |
 | Informational | 6 | SM-031, SM-032, SM-033, SM-038, SM-041, SM-042 |
-| **Total** | **42** | Full register: Appendix A |
+| **Total** | **43** | Full register: Appendix A. Remediation status: `REMEDIATION_TRACKER.md` |
 
 **Confirmed vulnerabilities** (shown by code or configuration):
 - privacy cache enforcement (SM-001, SM-002);
@@ -265,3 +265,4 @@ Each row gives the root cause and business impact, with the regression test that
 | SM-040 | Low | Confirmed | `ecs.tf:52-55,72,93`, `iam.tf:30-41` | API and worker share role and secrets | Larger blast radius of API compromise | IAM simulation on staging |
 | SM-041 | Info | Confirmed | `data.tf`, `secrets.tf`, `ecs.tf:25`, `monitoring.tf` | AWS-managed keys only | Limited key-access control | Plan review |
 | SM-042 | Info | Confirmed | `audit.service.ts`, callers | Audit added for 4 events only; best-effort | Weak incident forensics | One audit row per action |
+| SM-043 | High | Confirmed (local) | `next.config.ts` rewrites, `apps/web/Dockerfile`, `deploy.yml:39-40` | Rewrite destination fixed at build time; image built without `API_INTERNAL_URL` | All browser API calls fail in production | Routes-manifest destination check; deploy smoke test |

@@ -10,16 +10,11 @@
  * Requires a production build first: `pnpm --filter @superme/web test:privacy` builds, then runs this.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
-import { AddressInfo, createServer as netServer } from 'node:net';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import type { AddressInfo } from 'node:net';
 import { defaultVisibility, emptyProfile, type PrivacyMode, type ProfileContent, type Visibility } from '@superme/shared';
+import { assertBuilt, startTask as startWebTask, stopTasks, type Task } from './standalone';
 
-const WEB = path.resolve(import.meta.dirname, '..');
-const STANDALONE = path.join(WEB, '.next', 'standalone');
 const SECRET = 'privacy-test-revalidate-secret';
 let HANDLE = '';
 let seq = 0;
@@ -63,31 +58,10 @@ function change(fn: (r: Row) => void) {
 
 /* ---------------- two web tasks ---------------- */
 
-const freePort = () => new Promise<number>((ok) => { const s = netServer(); s.listen(0, '127.0.0.1', () => { const p = (s.address() as AddressInfo).port; s.close(() => ok(p)); }); });
-
-type Task = { name: string; url: string; proc: ChildProcess; dir: string };
 const tasks: Task[] = [];
 let api: { server: Server; url: string };
 
-async function startTask(name: string): Promise<Task> {
-  const dir = mkdtempSync(path.join(tmpdir(), `superme-web-${name}-`));
-  cpSync(STANDALONE, dir, { recursive: true });
-  cpSync(path.join(WEB, '.next', 'static'), path.join(dir, 'apps', 'web', '.next', 'static'), { recursive: true });
-  const port = await freePort();
-  const proc = spawn(process.execPath, [path.join('apps', 'web', 'server.js')], {
-    cwd: dir,
-    env: { ...process.env, NODE_ENV: 'production', PORT: String(port), HOSTNAME: '0.0.0.0', API_INTERNAL_URL: api.url, REVALIDATE_SECRET: SECRET, NEXT_TELEMETRY_DISABLED: '1' },
-    stdio: 'ignore'
-  });
-  // Bind like the container does (Dockerfile: HOSTNAME=0.0.0.0). Binding 127.0.0.1 makes Next treat the proxy's
-  // same-origin rewrites as external (NextURL renames loopback IPs to "localhost") and loop; see proxy.ts.
-  const url = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 120; i++) {
-    try { if ((await fetch(`${url}/privacy`)).ok) return { name, url, proc, dir }; } catch { /* not up yet */ }
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  throw new Error(`web task ${name} did not start`);
-}
+const startTask = (name: string) => startWebTask(name, { API_INTERNAL_URL: api.url, REVALIDATE_SECRET: SECRET });
 
 const A = () => tasks[0]!;
 const B = () => tasks[1]!;
@@ -113,15 +87,13 @@ async function warm() {
 }
 
 beforeAll(async () => {
-  if (!existsSync(path.join(STANDALONE, 'apps', 'web', 'server.js'))) throw new Error('Run `next build` first (pnpm --filter @superme/web test:privacy).');
+  assertBuilt();
   api = await startApi();
   tasks.push(await startTask('A'), await startTask('B'));
 });
 
 afterAll(async () => {
-  for (const t of tasks) { t.proc.kill(); }
-  await new Promise((r) => setTimeout(r, 500));
-  for (const t of tasks) { try { rmSync(t.dir, { recursive: true, force: true }); } catch { /* Windows may hold files briefly */ } }
+  await stopTasks(tasks);
   api?.server.close();
 });
 

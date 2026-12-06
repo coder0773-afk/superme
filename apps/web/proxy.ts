@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import type { PublicProfileMetaDto } from '@superme/shared';
+import { CLIENT_IP_HEADER, clientIpFromForwarded, trustedHops } from '@/lib/client-ip';
 import { MISSING_EPOCH, parseProfilePath, RENDER_PREFIX } from '@/lib/profile-route';
 import { API_INTERNAL } from '@/lib/site';
 
@@ -31,14 +32,26 @@ const sameOrigin = (req: NextRequest, pathname: string, search = '') => new URL(
 
 const missing = (req: NextRequest) => NextResponse.rewrite(sameOrigin(req, `${RENDER_PREFIX}/${MISSING_EPOCH}`));
 
+const HOPS = trustedHops();
+
+/** Request headers for everything we pass on: the client-IP header is always ours, never the client's (SM-004). */
+function forwardHeaders(req: NextRequest): Headers {
+  const h = new Headers(req.headers);
+  h.delete(CLIENT_IP_HEADER);
+  const ip = clientIpFromForwarded(req.headers.get('x-forwarded-for'), HOPS);
+  if (ip) h.set(CLIENT_IP_HEADER, ip);
+  return h;
+}
+
 export async function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
+  const pass = () => NextResponse.next({ request: { headers: forwardHeaders(req) } });
 
   // The internal render route is reachable only through the rewrite below.
   if (pathname === RENDER_PREFIX || pathname.startsWith(`${RENDER_PREFIX}/`)) return missing(req);
 
   const target = parseProfilePath(pathname);
-  if (!target) return NextResponse.next();
+  if (!target) return pass();
 
   // Canonical lowercase link (no API call needed).
   if (target.raw !== target.handle) {
@@ -68,12 +81,13 @@ export async function proxy(req: NextRequest) {
   if (!/^[a-z0-9]{1,64}$/.test(meta.epoch)) return unavailable();
 
   // The share image renders from fresh data itself; visibility is confirmed above.
-  if (target.og) return NextResponse.next();
+  if (target.og) return pass();
 
   return NextResponse.rewrite(sameOrigin(req, `${RENDER_PREFIX}/${target.handle}/${meta.epoch}`, req.nextUrl.search));
 }
 
 export const config = {
-  // Everything except Next internals, the API proxy and static files with an extension.
-  matcher: ['/((?!_next/|api/|.*\\.[a-z0-9]+$).*)']
+  // Everything except Next's static assets. The API proxy (/api/v1/*, any case, any extension) MUST be included:
+  // this is where the client-IP header is overwritten before the request is forwarded to the API (SM-004).
+  matcher: ['/((?!_next/static/|_next/image).*)']
 };

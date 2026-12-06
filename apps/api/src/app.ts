@@ -34,7 +34,9 @@ class ErrorFilter implements ExceptionFilter {
 export async function createApp(): Promise<NestFastifyApplication> {
   const c = config();
   const adapter = new FastifyAdapter({
-    trustProxy: true,
+    // Never derive the client IP from X-Forwarded-For here: its left-most entry is client-controlled (SM-004).
+    // See common/request.ts `clientIp` for the header the web tier sets instead.
+    trustProxy: false,
     bodyLimit: 64 * 1024,
     logger: c.NODE_ENV === 'test' ? false : { level: c.NODE_ENV === 'production' ? 'info' : 'warn', redact: ['req.headers.cookie', 'req.headers.authorization'] }
   });

@@ -39,7 +39,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 |---|---|---|---|---|---|---|
 | SM-003 | High | Verified Fixed (locally against Redis 7.4; fix log; per-email cap deliberately not added) | Atomic OTP verify in a Lua script (increment first, then compare, then delete on success); per-email and per-IP verify limits | 50 concurrent wrong guesses give at most 5 evaluated; per-email cap across reissued codes | — | No |
 | SM-020 | Low | Verified Fixed (atomic consume in SM-003; `ON CONFLICT` not needed while only one verify can pass) | (Same change as SM-003.) User insert with `ON CONFLICT` | 2 parallel correct verifications give one 200 and no 500 | SM-003 | No |
-| SM-004 | High | Open | `trustProxy` set to the hop count or CIDRs; one canonical client-IP header from `CloudFront-Viewer-Address`, trusted only from internal callers | Spoofed `X-Forwarded-For` ignored; per-IP limit holds with rotated `X-Forwarded-For` | — | Yes (confirm the hop chain on staging) |
+| SM-004 | High | Fixed — Pending Verification (local tests pass; staging header chain, AWS checklist #4; see fix log) | `trustProxy` set to the hop count or CIDRs; one canonical client-IP header from `CloudFront-Viewer-Address`, trusted only from internal callers | Spoofed `X-Forwarded-For` ignored; per-IP limit holds with rotated `X-Forwarded-For` | — | Yes (confirm the hop chain on staging) |
 | SM-005 | High | Open | Turnstile on anonymous draft creation; global daily AI budget in Redis plus alarm; SDK `maxRetries: 0`; cross-draft refine cap | Cookie-less, `X-Forwarded-For`-rotating draft spam is limited; budget exhaustion gives 429 or fallback; provider call count per job | SM-004 | No |
 | SM-006 | Med | Open | No plaintext code in the job (encrypt, or generate in the worker); `removeOnComplete` true and short `removeOnFail` for email; never log the OTP subject; refuse console transport in production | Redis scan finds no code after `otp/request`; console log contains no code | — | No |
 
@@ -93,6 +93,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-024 | Low | Open — Approval (Terraform) | Separate migrate role; scan gate; pin Actions to SHAs; checksum for the CA bundle; document state-bucket access | `terraform plan` review | SM-028 | Yes |
 | SM-032 | Info | Open | Verify the CloudFront cache key for RSC and HTML, and its cookies | Staging header tests | Staging | Yes |
 | SM-040 | Low | Open — Approval (Terraform) | Separate `api` and `worker` task roles; `ANTHROPIC_API_KEY` to the worker only, `TURNSTILE_SECRET` to the API only | IAM policy simulator on staging | — | Yes |
+| SM-043 | **High** | Open — Approval (build/deploy workflow) | Bake `API_INTERNAL_URL=http://api:4000` into the web image (Dockerfile `ARG`/`ENV` and/or `deploy.yml --build-arg`), or proxy `/api/v1` at runtime; add a deploy smoke test through CloudFront | Routes-manifest destination check; `curl /api/v1/me` through the site (AWS #23) | — | Smoke test only |
 | SM-041 | Info | Open — Decision | Decide on customer-managed KMS keys before launch (changing the RDS key later needs a snapshot and restore) | `terraform plan` review | — | Yes |
 
 ## Finding record fields (brief §11)
@@ -205,3 +206,44 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - Docker Desktop 4.101.0 (Engine 29.10.1) was installed with WSL2 on the audit machine.
 - The repository's `docker-compose.yml` services ran with the host ports remapped by a session-only override (not in the repo): Postgres on `127.0.0.1:55432` and Redis on `127.0.0.1:56379`. The machine already runs native PostgreSQL 16 and 17 Windows services that hold `0.0.0.0:5432`.
 - Test command: `TEST_DATABASE_URL=postgres://superme:superme@127.0.0.1:55432/superme_test TEST_REDIS_URL=redis://127.0.0.1:56379/15 pnpm --filter @superme/api test`, with `C:\Program Files\PostgreSQL\17\bin` on `PATH` for `psql`.
+
+### SM-004 — Client IP spoofable through `X-Forwarded-For` (2026-12-06) — Fixed, Pending Verification
+
+- **Root cause:** the API ran Fastify with `trustProxy: true`, so `req.ip` was the left-most `X-Forwarded-For` entry, which the client controls. CloudFront and the ALB append to that header, and Next's rewrite proxy passes it on unchanged. Every per-IP limit (OTP send, OTP verify, drafts), the Turnstile `remoteip`, and the IPs recorded in sessions, consents and the audit log could be forged.
+- **Change:**
+  - **Web.** New `apps/web/lib/client-ip.ts`. `proxy.ts` now runs on every path except `_next/static` and `_next/image`, which includes `/api/v1/*` in any case and with any extension. On each request it deletes any client-sent `x-superme-client-ip`. It then sets that header from `X-Forwarded-For` entry `length - hops`, which is the address the outermost trusted proxy appended.
+    - `TRUSTED_PROXY_HOPS` defaults to 2 in production (CloudFront, then the ALB) and 0 otherwise.
+    - Values that are not plain IP addresses are dropped.
+  - **API.** `trustProxy: false`. `clientIp()` (`apps/api/src/common/request.ts`) uses `x-superme-client-ip` only when it passes `net.isIP`, and otherwise falls back to the socket peer.
+  - **Why the API can trust this header:** Terraform makes the API reachable only inside the `app` security group, through Service Connect. The ALB accepts only the CloudFront prefix list and forwards only to web on port 3000. Every external request therefore passes through `proxy.ts`, which overwrites the header.
+- **Files changed:** `apps/web/lib/client-ip.ts` (new), `apps/web/proxy.ts`, `apps/api/src/app.ts` and `apps/api/src/common/request.ts`.
+  - Tests: `apps/web/test/client-ip.test.ts` (new, unit), `apps/web/test/client-ip-proxy.test.ts` (new, end to end) and `apps/web/test/standalone.ts` (new; shared standalone-server helper, used by the privacy test). Also `apps/web/test/privacy-cache.test.ts` (uses the helper), `apps/web/package.json` (`test:standalone` script) and `apps/api/test/api.test.ts`.
+- **Compatibility:**
+  - No API contract or database change. No Terraform change; the default hop count matches the current Terraform chain.
+  - Local development (`pnpm dev`, no proxies) uses the socket address, as before.
+  - The proxy now also runs on public files such as `/favicon.ico` and `/robots.txt`. That costs one header copy and no API call.
+- **Regression tests:**
+  - Web unit tests (6):
+    - the CloudFront-appended address is chosen whatever the client prepends;
+    - IPv6;
+    - fewer entries than hops;
+    - no proxies;
+    - invalid values, `ip:port`, and over-long values are rejected;
+    - hop defaults.
+  - Web end to end (4; standalone build, mock API on the build-time rewrite target):
+    - a spoofed `X-Forwarded-For` and a spoofed `x-superme-client-ip` are both replaced by the real viewer address;
+    - rotating prefixes do not change the address;
+    - a spoofed header is removed when no address can be derived;
+    - `.json` and upper-case paths cannot skip the rewrite.
+  - API (2): `clientIp()` ignores `X-Forwarded-For` and validates the header; 21 OTP requests with rotating `X-Forwarded-For` hit the per-IP limit (the 21st returns 429).
+- **Commands run and results:**
+  - Fixed code:
+    - `pnpm -r build` and `pnpm -r typecheck`: pass. Shared: 7/7.
+    - `apps/api`: `vitest run test/api.test.ts` gives **14/14**, and `otp.test.ts` gives **8/8** (Postgres 17 and Redis 7.4 in Docker).
+    - `apps/web`: `next build && vitest run` gives **20/20** (SM-001 privacy 10, SM-004 end-to-end 4, unit 6).
+  - Original code (temporary `git show HEAD:` copies of `proxy.ts`, `app.ts` and `request.ts`, restored afterwards and the diff confirmed): **all 6 new end-to-end and API tests fail**. The API received the spoofed `6.6.6.6`, and 21 rotating-`X-Forwarded-For` OTP requests all returned 200.
+- **Remaining risk / still to verify:**
+  1. On staging, confirm the real header chain is CloudFront → ALB (2 hops, ALB XFF mode append), as in AWS checklist #4. If it differs, set `TRUSTED_PROXY_HOPS`.
+  2. The trust in `x-superme-client-ip` rests on network isolation. If the API is ever exposed (an ALB rule, a public task), the header can be forged. Defence in depth for later: an HMAC or shared-secret header from the web tier, or `CloudFront-Viewer-Address`.
+  3. A request that bypassed CloudFront would get the left-most entry. This is blocked by the ALB's prefix-list security group and `x-origin-verify` rule.
+- **Found during this fix:** SM-043 (the production web image proxies `/api/v1` to `localhost:4000`). Recorded as a new High finding; not fixed, because it needs approval.

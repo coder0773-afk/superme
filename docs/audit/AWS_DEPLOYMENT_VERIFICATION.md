@@ -7,7 +7,7 @@ Status 2026-12-06: **nothing has been verified.** No AWS environment exists; the
 | 1 | With `web_count >= 2`: public, then private, gives 404 on every request within the SLA, through CloudFront | SM-001 | Loop `curl -sI https://<site>/<handle>` for 10 minutes after the change; log status, `x-cache` and `age` | — |
 | 2 | Revalidate failure (web scaled to 0 briefly) does not leave a private profile public | SM-002 | Controlled fault injection on staging | — |
 | 3 | CloudFront honours or ignores `stale-while-revalidate` on ISR responses | SM-002 | Inspect response headers and `age` after s-maxage expiry | — |
-| 4 | API-derived client IP equals the real viewer IP; a spoofed `X-Forwarded-For` is ignored | SM-004 | Send spoofed `X-Forwarded-For`; read `sessions.ip` and `consents.ip` for the test account | — |
+| 4 | API-derived client IP equals the real viewer IP; a spoofed `X-Forwarded-For` or `x-superme-client-ip` is ignored. Confirms the 2 trusted hops (CloudFront appends the viewer, ALB appends the edge; ALB `xff_header_processing.mode` = append). If the chain differs, set `TRUSTED_PROXY_HOPS` on the web task | SM-004 | Send spoofed `X-Forwarded-For`; read `sessions.ip` and `consents.ip` for the test account | — |
 | 5 | ALB to web is reachable only with `x-origin-verify`; direct ALB DNS access returns 403 | edge.tf | `curl https://origin.<domain>` without the header | — |
 | 6 | The origin secret header never appears in responses or logs | edge.tf | Response header dump; CloudWatch search | — |
 | 7 | An RDS failover does not take down cached public profiles | SM-012 | `aws rds reboot-db-instance --force-failover` (staging only) | — |
@@ -26,3 +26,4 @@ Status 2026-12-06: **nothing has been verified.** No AWS environment exists; the
 | 20 | SES out of sandbox; DKIM, SPF and DMARC pass; bounce and complaint handling | email.tf | Send to a test inbox; check headers | — |
 | 21 | Secrets: `ANTHROPIC_API_KEY` and `TURNSTILE_SECRET` populated; none appear in task-definition environment or logs | secrets.tf | `aws ecs describe-task-definition`; CloudWatch search | — |
 | 22 | Graceful ECS deploy: no 5xx spike during rollout; worker drains on SIGTERM | ecs.tf | Deploy during a k6 test | — |
+| 23 | Browser API calls work through the site: `/api/v1/*` reaches the API service (the web image's routes manifest must not point at `localhost:4000`) | SM-043 | `curl -s https://<site>/api/v1/me` returns JSON, not 500; inspect `.next/routes-manifest.json` in the image | — |

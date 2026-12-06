@@ -152,6 +152,30 @@ describe('public privacy check (SM-001)', () => {
   });
 });
 
+describe('client IP (SM-004)', () => {
+  it('ignores X-Forwarded-For; uses the web tier header when valid, else the socket peer', async () => {
+    const { clientIp } = await import('../src/common/request.js');
+    const req = (headers: Record<string, string>) => ({ headers, socket: { remoteAddress: '10.0.1.5' }, ip: '10.0.1.5' }) as never;
+    expect(clientIp(req({ 'x-forwarded-for': '1.2.3.4' }))).toBe('10.0.1.5');
+    expect(clientIp(req({ 'x-forwarded-for': '1.2.3.4', 'x-superme-client-ip': '203.0.113.7' }))).toBe('203.0.113.7');
+    expect(clientIp(req({ 'x-superme-client-ip': '2001:db8::7' }))).toBe('2001:db8::7');
+    expect(clientIp(req({ 'x-superme-client-ip': 'not-an-ip' }))).toBe('10.0.1.5');
+    expect(clientIp(req({ 'x-superme-client-ip': '203.0.113.7, 6.6.6.6' }))).toBe('10.0.1.5');
+  });
+
+  it('the per-IP code-request limit holds while X-Forwarded-For rotates', async () => {
+    const b = new Browser();
+    const ip = { 'x-superme-client-ip': '192.0.2.44' }; // what the web tier would send for this visitor
+    const statuses: number[] = [];
+    for (let i = 0; i < 21; i++) {
+      const r = await b.req('POST', '/auth/otp/request', { email: `xff-${i}@example.com` }, { ...ip, 'x-forwarded-for': `10.9.${i}.${i}` });
+      statuses.push(r.status);
+    }
+    expect(statuses.slice(0, 20).every((s) => s === 200)).toBe(true);
+    expect(statuses[20]).toBe(429);
+  });
+});
+
 describe('auth', () => {
   it('rejects wrong codes and locks after 5 tries', async () => {
     const b = new Browser();
