@@ -562,7 +562,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-029 — Destructive test reset without a guard
 
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Verified Fixed (locally)**: a Vitest setup file refuses to run the API suites unless the test database name ends in `_test`, both hosts are local or CI service names, and the Redis database is numbered and not 0. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:** `apps/api/test/api.test.ts:52` runs `drop schema if exists public cascade` against `TEST_DATABASE_URL` and `flushdb` on `TEST_REDIS_URL`, and nothing checks that these point at a test database.
 - **Impact:** A mis-set variable on a developer or CI machine wipes a real database.
 - **Remediation:** Refuse to run unless the database name ends in `_test` and the host is in an allowlist (localhost or a CI service), and the Redis DB index is not 0.

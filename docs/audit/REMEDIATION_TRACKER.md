@@ -23,7 +23,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
 | SM-007 | Med | Open — Approval (deletes a file) | Delete `dump.rdb`; add `*.rdb` to `.gitignore` and `.dockerignore`; disable local Redis RDB persistence | CI check: no `*.rdb` tracked | P-2 | No |
-| SM-029 | Low | Open | Guard test DB and Redis URLs (`_test` DB, local or CI host, Redis DB not 0) | Setup aborts on a non-test URL | P-1 | No |
+| SM-029 | Low | Verified Fixed (locally; see fix log) | Guard test DB and Redis URLs (`_test` DB, local or CI host, Redis DB not 0) | Setup aborts on a non-test URL | P-1 | No |
 | SM-028 | Low | Open — Approval (workflow change) | Add ESLint, `pnpm audit`, gitleaks, `terraform fmt`/`validate`, tfsec or checkov, and Trivy to CI | Seeded secret or vulnerable dependency fails CI on a throwaway branch | P-1, P-2 | No |
 
 ### Phase B — Critical privacy (release blocker)
@@ -605,3 +605,24 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - No real model call was made: there is no API key here.
   - One staging draft should confirm that the provider accepts the stricter schema (`maxLength`/`maxItems` hints) and that output quality is unchanged (AWS checklist #30).
   - Prompt injection can still steer the wording of the user's own profile, by design. It cannot escape the schema or the sanitiser.
+
+### SM-029 — Destructive test reset without a guard (2026-12-07) — Verified Fixed (locally)
+
+- **Root cause:** six API test files run `drop schema public cascade` and/or `flushdb` against `TEST_DATABASE_URL` and `TEST_REDIS_URL`, and nothing checked what those pointed at.
+- **Change:**
+  - `apps/api/test/test-env-guard.ts`, run before every test file through `setupFiles` in `apps/api/vitest.config.ts`, throws unless:
+    - the test database is `postgres://` and its name ends in `_test`;
+    - the test Redis uses a numbered database other than 0;
+    - both hosts are `localhost`, `127.0.0.1`, `::1`, or the CI/compose service names `postgres` and `redis`. Another host must be named explicitly in `TEST_ALLOWED_HOSTS`.
+  - The guard checks the same defaults the test files fall back to.
+  - Error messages show the host, database name and index, never credentials.
+  - CI already matches: `superme_test` on localhost, Redis falling back to database 15.
+- **Files changed:** `apps/api/vitest.config.ts`; new `apps/api/test/test-env-guard.ts`, `setup-guard.ts`, `test-env-guard.test.ts`.
+- **Regression tests (3):**
+  - local, CI-service and default targets pass;
+  - a non-`_test` name, an RDS host, an ElastiCache host, Redis database 0, no Redis database and a non-postgres URL are each refused;
+  - an extra host passes only when listed, and the password never appears in the message.
+- **Commands run and results:**
+  - `apps/api` `vitest run`: **69/69** (8 files).
+  - Run against the local **dev** database (`.../superme`): the suite stopped at setup with "test database name must end in `_test`", and the dev data was untouched.
+- **Remaining risk:** web tests use only mock servers and reset nothing, so they need no guard. The guard can't recognise a production database that someone named `*_test` on localhost.
