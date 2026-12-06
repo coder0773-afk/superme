@@ -534,7 +534,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-027 — AI gateway hardening
 
-- **Status:** Confirmed.
+- **Status:** Confirmed, and by test on the unfixed prompt: a story containing `</story>` closed its block early, and nested schema objects were open. **Remediation: Fixed — Pending Verification**: all schema objects are closed with length hints, and delimiter tags in user text are neutralised (prompt `draft-v4`). Output sanitising was already in place and is now regression-tested. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `DRAFT_JSON_SCHEMA` sets `additionalProperties: false` only at the top level (`prompt.ts:9`).
   - User text is wrapped in `<story>…</story>` but is not escaped, so a story containing `</story>` can break out of the delimiter.

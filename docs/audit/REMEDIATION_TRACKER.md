@@ -69,7 +69,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-021 | Low | Open | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
 | SM-022 | Low | Open | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
 | SM-023 | Low | Open — Approval (Terraform) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
-| SM-027 | Low | Open | Strict nested tool schema; escape delimiter tags; cost per job | Injection and malformed-output tests (mocked model) | — | No |
+| SM-027 | Low | Fixed — Pending Verification (mocked-model tests pass; one real-model call to confirm the schema is accepted; see fix log) | Strict nested tool schema; escape delimiter tags; cost per job | Injection and malformed-output tests (mocked model) | — | No |
 | SM-031 | Info | Open | Request and job correlation IDs; optional Sentry with scrubbing | Log line carries `request_id` end to end | — | No |
 | SM-039 | Med | Verified Fixed (locally; failover timing on staging, AWS #7; see fix log) | Finite Redis retries and `commandTimeout` for the API client (BullMQ keeps `null`); pg `connectionTimeoutMillis` and `statement_timeout`; Fastify `requestTimeout`; web fetch timeouts; bounded readiness probe | Redis or Postgres stopped gives 503 within N s on `otp/request` and `/health` | — | No |
 | SM-042 | Info | Open | Audit `profile.update`, `user.export`, session revocations and `otp.lockout`; write security events inside the transaction | One audit row per action, with no content values | SM-033 | No |
@@ -576,3 +576,32 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Remaining risk:**
   - Re-authentication for sensitive actions is still open.
   - Confirm on staging that browsers receive `__Host-sm_session` through CloudFront and that sessions survive a deploy (AWS checklist #29).
+
+### SM-027 — AI gateway hardening (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:**
+  - The tool schema closed only the top-level object.
+  - User text was placed inside `<story>`/`<request>` tags unescaped, so a story containing `</story>` could end its own block and add text that looked like instructions.
+- **Change** (`packages/shared/src/prompt.ts`, `PROMPT_VERSION` raised to `draft-v4` so drafts record the new prompt):
+  1. **Schema:** `DRAFT_JSON_SCHEMA` is built from small helpers. Every object, nested ones included, has `additionalProperties: false`. Strings carry `maxLength` and arrays `maxItems`, matching the shared Zod limits. `yearsExp` is bounded to 0–60, and social keys come from `SOCIAL_KEYS`.
+  2. **Delimiters:** `neutraliseTags` rewrites any `<story…>`, `</story>`, `<request…>` or `</request>` in user text (any case, spacing or attributes) with look-alike brackets `‹ ›`. It is applied to the story, the refine request and the current-profile JSON. Other text is unchanged, for example `<3`, `a<b` and `<storytelling>`.
+  3. **Unchanged, now covered by tests:** every model answer goes through `sanitizeDraft`, which drops unknown keys, wrong types, unsafe links (with the SM-008 validators) and a model-supplied photo.
+  4. **Cost per job:** input and output tokens were already stored on each draft and logged on `draft.ready`, so cost is computable from them. I did not hard-code provider prices I can't verify.
+- **Files changed:** `packages/shared/src/prompt.ts`, `shared.test.ts`; `apps/api/test/ai-gateway.test.ts`.
+- **Migration and infrastructure:** none.
+- **Regression tests:**
+  - **Shared (3):**
+    - an attack story and an attack refine request leave exactly one opening and one closing tag of each kind;
+    - ordinary text is untouched;
+    - a walk over the whole schema finds every object closed and every free string length-limited.
+  - **Gateway with a mocked model (3):**
+    - the model receives the attack text inside its block, with the strict schema;
+    - a hostile tool answer becomes a schema-valid profile without the extra keys, the `javascript:`/`data:` links, the `?bcc=` email or the photo; the payload included extra keys (`isAdmin`, `mode`, `userId`), nested extra keys, wrong types and over-long items;
+    - a non-object tool answer is rejected, so the job retries or fails instead of saving junk.
+- **Commands run and results:**
+  - Shared **14/14**; `apps/api` **66/66**; `pnpm -r typecheck` passes.
+  - With the original `prompt.ts` (temporary `git show HEAD:` copy, rebuilt, then restored), the 2 shared prompt tests and the gateway injection test **fail**. The output test passes on both, as the audit expected.
+- **Remaining risk:**
+  - No real model call was made: there is no API key here.
+  - One staging draft should confirm that the provider accepts the stricter schema (`maxLength`/`maxItems` hints) and that output quality is unchanged (AWS checklist #30).
+  - Prompt injection can still steer the wording of the user's own profile, by design. It cannot escape the schema or the sanitiser.
