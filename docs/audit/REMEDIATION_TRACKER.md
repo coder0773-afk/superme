@@ -24,7 +24,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 |---|---|---|---|---|---|---|
 | SM-007 | Med | Open — Approval (deletes a file) | Delete `dump.rdb`; add `*.rdb` to `.gitignore` and `.dockerignore`; disable local Redis RDB persistence | CI check: no `*.rdb` tracked | P-2 | No |
 | SM-029 | Low | Verified Fixed (locally; see fix log) | Guard test DB and Redis URLs (`_test` DB, local or CI host, Redis DB not 0) | Setup aborts on a non-test URL | P-1 | No |
-| SM-028 | Low | In Progress (gitleaks added to CI, verified locally; ESLint, `pnpm audit`, Terraform checks, tfsec or checkov and Trivy still open — approval needed per tool; see fix log) | Add ESLint, `pnpm audit`, gitleaks, `terraform fmt`/`validate`, tfsec or checkov, and Trivy to CI | Seeded secret or vulnerable dependency fails CI on a throwaway branch | P-1, P-2 | No |
+| SM-028 | Low | In Progress (gitleaks and `pnpm audit` gate added to CI, verified locally; ESLint, Terraform checks, tfsec or checkov and Trivy still open — approval needed per tool; see fix log) | Add ESLint, `pnpm audit`, gitleaks, `terraform fmt`/`validate`, tfsec or checkov, and Trivy to CI | Seeded secret or vulnerable dependency fails CI on a throwaway branch | P-1, P-2 | No |
 
 ### Phase B — Critical privacy (release blocker)
 
@@ -742,4 +742,24 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - The install step, run as written in Git Bash: the downloaded tarball matches the pinned checksum (`OK`); a wrong checksum exits 1.
   - Planted-secret test, in a throwaway repo in the scratchpad: a randomly generated GitHub-token-shaped value committed and then deleted is found (`github-pat`), gitleaks exits **1**, and the report holds the value only as `REDACTED`. The same repo before that commit exits **0**.
   - This repository, with the exact command the job runs: **no leaks**, exit **0**.
-- **Remaining for SM-028:** ESLint (no linter is configured yet), `pnpm audit --prod` gate, `terraform fmt -check`/`validate`, tfsec or checkov, Trivy on built images. Each is a separate workflow change for approval. First run on GitHub: confirm the `secrets` job passes, then mark it required in branch protection.
+- **Remaining for SM-028:** ESLint (no linter is configured yet), `pnpm audit --prod` gate (done in part 2), `terraform fmt -check`/`validate`, tfsec or checkov, Trivy on built images. Each is a separate workflow change for approval. First run on GitHub: confirm the `secrets` job passes, then mark it required in branch protection.
+
+### SM-028 (part 2) — Dependency-audit gate in CI (2026-12-07) — In Progress
+
+- **Root cause:** CI never checked dependencies against known advisories.
+- **Change:** a new `audit` job in `.github/workflows/ci.yml`, alongside `secrets` and `test`:
+  - `pnpm audit --prod --audit-level high` fails the build on a high or critical advisory in a **production** dependency, as the SM-028 remediation specifies. It reads `pnpm-lock.yaml`; no install is needed.
+  - `pnpm audit || true` then prints the full report, dev dependencies included, for information only.
+  - pnpm comes from `packageManager` (`pnpm@10.28.0`), Node from `.nvmrc`; the job has `permissions: contents: read`.
+- **Deliberately not gated:** dev-only advisories and moderate or low ones. Today's only advisory is moderate and dev-only (esbuild via drizzle-kit), so the gate starts green. Gating dev dependencies too (they run in CI and in the Docker build stage) is a stricter option for a later decision.
+- **Files changed:** `.github/workflows/ci.yml`.
+- **Migration and infrastructure:** none. The audit queries the npm registry, so a registry outage fails the job; re-running it is the remedy.
+- **Verification (local; the workflow itself has not run on GitHub yet):**
+  - `ci.yml` parses as YAML; jobs `secrets`, `audit`, `test`.
+  - This repository, the gate command: **exit 0**. `--audit-level moderate` on the full tree exits 1 on the esbuild advisory, confirming the report is live.
+  - Throwaway projects in the scratchpad, lockfile only, pinned to pnpm 10.28.0:
+    - `lodash@4.17.15` as a **production** dependency: 3 high and 2 moderate advisories, gate **exit 1**;
+    - the same as a **dev** dependency: gate **exit 0**;
+    - the information step exits 0 in both cases.
+  - A first attempt at this check was invalid: without `packageManager`, corepack picked a pnpm version that failed to start, and both cases "failed" for that reason. Repeated with the version pinned (results above).
+- **Remaining for SM-028:** ESLint, `terraform fmt -check`/`validate`, tfsec or checkov, Trivy. After the first GitHub run, mark `audit` as a required check in branch protection.
