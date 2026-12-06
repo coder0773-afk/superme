@@ -13,7 +13,11 @@ COPY apps/web apps/web
 ARG NEXT_PUBLIC_SITE_URL
 ARG NEXT_PUBLIC_TURNSTILE_SITE_KEY=""
 ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL NEXT_PUBLIC_TURNSTILE_SITE_KEY=$NEXT_PUBLIC_TURNSTILE_SITE_KEY
-RUN pnpm --filter @superme/shared build && pnpm --filter @superme/web build
+# The /api/v1 rewrite destination is fixed at build time (SM-043). The default is the ECS Service Connect name,
+# which is the same in every environment. Not a secret. The check fails the build if the image would proxy elsewhere.
+ARG API_INTERNAL_URL=http://api:4000
+RUN pnpm --filter @superme/shared build && pnpm --filter @superme/web build \
+ && cd apps/web && API_INTERNAL_URL=$API_INTERNAL_URL node scripts/check-api-rewrite.mjs
 
 FROM node:22-bookworm-slim
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0

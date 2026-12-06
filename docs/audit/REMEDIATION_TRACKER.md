@@ -93,7 +93,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-024 | Low | Open — Approval (Terraform) | Separate migrate role; scan gate; pin Actions to SHAs; checksum for the CA bundle; document state-bucket access | `terraform plan` review | SM-028 | Yes |
 | SM-032 | Info | Open | Verify the CloudFront cache key for RSC and HTML, and its cookies | Staging header tests | Staging | Yes |
 | SM-040 | Low | Open — Approval (Terraform) | Separate `api` and `worker` task roles; `ANTHROPIC_API_KEY` to the worker only, `TURNSTILE_SECRET` to the API only | IAM policy simulator on staging | — | Yes |
-| SM-043 | **High** | Open — Approval (build/deploy workflow) | Bake `API_INTERNAL_URL=http://api:4000` into the web image (Dockerfile `ARG`/`ENV` and/or `deploy.yml --build-arg`), or proxy `/api/v1` at runtime; add a deploy smoke test through CloudFront | Routes-manifest destination check; `curl /api/v1/me` through the site (AWS #23) | — | Smoke test only |
+| SM-043 | **High** | Verified Fixed (local Docker build; first staging deploy to confirm; see fix log) | Bake `API_INTERNAL_URL=http://api:4000` into the web image (Dockerfile `ARG`/`ENV` and/or `deploy.yml --build-arg`), or proxy `/api/v1` at runtime; add a deploy smoke test through CloudFront | Routes-manifest destination check; `curl /api/v1/me` through the site (AWS #23) | — | Smoke test only |
 | SM-041 | Info | Open — Decision | Decide on customer-managed KMS keys before launch (changing the RDS key later needs a snapshot and restore) | `terraform plan` review | — | Yes |
 
 ## Finding record fields (brief §11)
@@ -247,3 +247,25 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   2. The trust in `x-superme-client-ip` rests on network isolation. If the API is ever exposed (an ALB rule, a public task), the header can be forged. Defence in depth for later: an HMAC or shared-secret header from the web tier, or `CloudFront-Viewer-Address`.
   3. A request that bypassed CloudFront would get the left-most entry. This is blocked by the ALB's prefix-list security group and `x-origin-verify` rule.
 - **Found during this fix:** SM-043 (the production web image proxies `/api/v1` to `localhost:4000`). Recorded as a new High finding; not fixed, because it needs approval.
+
+### SM-043 — Web image proxies `/api/v1` to `localhost:4000` (2026-12-06) — Verified Fixed (local Docker build)
+
+- **Root cause:** Next.js evaluates `rewrites()` during `next build` and stores the destination in the routes manifest. The web Dockerfile did not provide `API_INTERNAL_URL` at build time, so the image always proxied `/api/v1/*` to the fallback `http://localhost:4000`. The runtime `API_INTERNAL_URL` in the ECS task definition only affects server-side `fetch`.
+- **Change:**
+  - `apps/web/Dockerfile`: `ARG API_INTERNAL_URL=http://api:4000` in the build stage. This is the Service Connect name, which is the same in every environment, and it is not a secret.
+  - After `next build`, the new guard `apps/web/scripts/check-api-rewrite.mjs` runs. It fails the image build if the `/api/v1` rewrite does not point at `API_INTERNAL_URL`, or if that is a loopback address (unless `ALLOW_LOOPBACK_API=1`).
+  - `deploy.yml` is **unchanged**: the Dockerfile default applies, and the existing post-rollout smoke test already calls `/api/v1/health` through the site.
+- **Files changed:** `apps/web/Dockerfile`, `apps/web/scripts/check-api-rewrite.mjs` (new), `apps/web/scripts/check-api-rewrite.d.mts` (new, types for the test) and `apps/web/test/check-api-rewrite.test.ts` (new).
+- **Compatibility:** no application, API or Terraform change. Local `pnpm dev` and CI builds are unaffected; the guard runs only in the Docker build. To point an image at a different API, pass `--build-arg API_INTERNAL_URL=...`.
+- **Regression tests and verification:**
+  - Guard unit tests: 4 cases. It passes for `http://api:4000`. It fails for the old `localhost` destination, for a loopback URL unless allowed, and for a missing rewrite or setting.
+  - `docker build -f apps/web/Dockerfile .` (linux/amd64; deploy builds arm64 on an ARM runner) succeeds, and the build log shows `API rewrite check passed: /api/v1/* -> http://api:4000`.
+  - End to end on a Docker network: the built web image with a stand-in container aliased `api` listening on 4000.
+    - `GET /api/v1/health` through the web container returns **200** and reaches `api:4000/health`. Before the fix: 500, reproduced on the standalone build.
+    - The same run confirms SM-004 in the real image. With `X-Forwarded-For: 6.6.6.6, 203.0.113.7, 198.51.100.1` and a spoofed `x-superme-client-ip: 6.6.6.6`, the API received `203.0.113.7`.
+  - The same build with `--build-arg API_INTERNAL_URL=http://localhost:4000` **fails** at the guard.
+  - Web suite: **24/24**.
+- **Remaining risk:**
+  - Confirm on the first staging deploy (AWS checklist #23). The arm64 build was not run locally.
+  - The smoke test runs after rollout. A pre-rollout check would need the image to be started in CI; that is optional now that the build guard exists.
+- **Cleanup:** the test images and containers (`superme-web:sm043`, `sm043-*`, network `sm043net`) were removed. The `node:22-bookworm-slim` base image remains in the local Docker cache.
