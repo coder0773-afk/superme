@@ -13,10 +13,11 @@ import { Orb } from '@/components/Orb';
 import { ProfileView } from '@/components/ProfileView';
 import { AuthForm } from '@/components/AuthForm';
 import { Turnstile, turnstileEnabled } from '@/components/Turnstile';
+import { CREATE_FLOW_KEY } from '@/lib/create-store';
 
 type Stage = 'write' | 'review' | 'verify' | 'publish';
 type Saved = { stage: Stage; story: string; focus: Focus; draftId?: string; changes?: string[] };
-const KEY = 'sm.create.v1';
+const KEY = CREATE_FLOW_KEY;
 const STEP_NO: Record<Stage, number> = { write: 1, review: 1, verify: 2, publish: 3 };
 const REFINE_IDEAS = ['Make it sound more personal', 'Make it more professional', 'Shorter, punchier headline', 'Highlight what I’m open to'];
 type Nudge = [typeof UserRound, string, string];

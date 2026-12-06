@@ -70,10 +70,13 @@ test('home → story → draft → verify → publish → public profile → pri
   await expect.poll(async () => { await visitor.goto(`/${handle}`); return visitor.locator('.pf-headline').textContent(); }, { timeout: 15_000 })
     .toBe('Wildlife photographer telling stories of the Nordic wild');
 
-  // Sign out, sign back in without re-consenting
+  // Sign out, sign back in without re-consenting. An unfinished story left on this device is forgotten (SM-030).
+  const CREATE_KEY = 'sm.create.v1';
+  await page.evaluate((k) => localStorage.setItem(k, JSON.stringify({ stage: 'write', story: 'A private story typed on a shared device.', focus: 'both' })), CREATE_KEY);
   if (isMobile) await page.getByRole('button', { name: 'Open menu' }).click();
   else await page.getByRole('button', { name: 'Account menu' }).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
+  await expect.poll(() => page.evaluate((k) => localStorage.getItem(k), CREATE_KEY)).toBeNull();
   await page.goto('/sign-in');
   await page.getByLabel('Email address').fill(email);
   await page.getByRole('button', { name: 'Send sign-in code' }).click();

@@ -6,6 +6,7 @@ import { LayoutDashboard, LogOut, Menu, Pencil, UserRound, X } from 'lucide-reac
 import type { MeDto } from '@superme/shared';
 import { api, getMe } from '@/lib/api';
 import { EXAMPLE_HANDLE } from '@/lib/site';
+import { clearCreateFlow } from '@/lib/create-store';
 import { Orb } from './Orb';
 import { Avatar } from './Avatar';
 
@@ -24,7 +25,7 @@ export function Header() {
   }, []);
   const signed = !!me?.user;
   const p = me?.profile;
-  const signOut = async () => { await api('/auth/sign-out', { method: 'POST' }).catch(() => undefined); setMe({ user: null, profile: null }); router.push('/'); router.refresh(); };
+  const signOut = async () => { await api('/auth/sign-out', { method: 'POST' }).catch(() => undefined); clearCreateFlow(); setMe({ user: null, profile: null }); router.push('/'); router.refresh(); };
   const mkt = [['/#for-you', 'Who it’s for'], ['/#how', 'How it works'], ['/#pricing', 'Pricing'], ['/#privacy-info', 'Privacy'], [`/${EXAMPLE_HANDLE}`, 'Example profile']] as const;
   return (
     <header className="header" id="header">

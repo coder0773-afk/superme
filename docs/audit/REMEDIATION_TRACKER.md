@@ -53,7 +53,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-011 | Med | Open — Approval (product) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
 | SM-025 | Low | Open | Forward migration: FK on `published_version_id`, trigger blocking version `UPDATE`; conflict-safe handle and profile inserts | Concurrent publish gives 200 or 409, never 500; version `UPDATE` raises | P-3 | No |
 | SM-026 | Low | Open — Approval (expiry semantics) | Extend expiry on claim; batched cleanup; stuck-draft sweeper; refine `jobId` | Stuck draft is recovered; duplicate job ignored | — | No |
-| SM-030 | Low | Open | Clear the create-flow `localStorage` on sign-out | e2e: key removed | — | No |
+| SM-030 | Low | Verified Fixed (locally, Playwright; "discard draft" button not added; see fix log) | Clear the create-flow `localStorage` on sign-out | e2e: key removed | — | No |
 | SM-033 | Info | Open — Legal review | Retention policy for consents and audit, processor disclosure, export scope, send the deletion email | Per legal decision | Legal | No |
 
 ### Phase E — Reliability and architecture
@@ -626,3 +626,18 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - `apps/api` `vitest run`: **69/69** (8 files).
   - Run against the local **dev** database (`.../superme`): the suite stopped at setup with "test database name must end in `_test`", and the dev data was untouched.
 - **Remaining risk:** web tests use only mock servers and reset nothing, so they need no guard. The guard can't recognise a production database that someone named `*_test` on localhost.
+
+### SM-030 — Story text kept in `localStorage` after sign-out (2026-12-07) — Verified Fixed (locally)
+
+- **Root cause:** the create flow saves the story and draft state under `sm.create.v1`. Publishing and account deletion cleared it, but neither sign-out action did.
+- **Change:**
+  - New `apps/web/lib/create-store.ts` (`CREATE_FLOW_KEY`, `clearCreateFlow()`), now also the single source of the key for `create-flow.tsx`.
+  - "Sign out" (`Header.tsx`) and "Sign out everywhere" (`dashboard/page.tsx`) call it.
+- **Not done:** a "discard draft" button in the create flow, which is a small UI addition. It can come with the next product change.
+- **Files changed:** `apps/web/lib/create-store.ts` (new), `app/create/create-flow.tsx`, `components/Header.tsx`, `app/dashboard/page.tsx`, `e2e/flow.spec.ts`.
+- **Regression test:** in the Playwright flow, an unfinished story is left in `localStorage` before signing out; after sign-out the key is gone.
+- **Commands run and results:**
+  - `next build` and web `vitest run`: **28/28**.
+  - **First full Playwright run on this machine:** installed Chrome through `PW_CHROMIUM_PATH`, against the local production build, API and worker (seeded example profile). **4/4 passed**, desktop and mobile. It covers the whole flow on all fixes so far, including the SM-010 consent step, SM-008 validation in the editor and SM-015's proxy limits.
+  - With the original `Header.tsx` (temporary `git show HEAD:` copy, rebuilt, then restored and rebuilt): the new assertion **fails**, because the story was still there.
+- **Remaining risk:** a browser that closes without signing out keeps the story, as before. That is the owner's own device and data.

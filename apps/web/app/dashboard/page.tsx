@@ -8,6 +8,7 @@ import {
 import { completeness, firstName, MeDto, PrivacyMode, publicContent } from '@superme/shared';
 import { api, ApiError, getMe } from '@/lib/api';
 import { SITE_HOST } from '@/lib/site';
+import { clearCreateFlow } from '@/lib/create-store';
 import { Avatar } from '@/components/Avatar';
 import { Cover } from '@/components/Cover';
 
@@ -54,7 +55,7 @@ export default function Dashboard() {
   };
   const setMode = (mode: PrivacyMode) => run(() => api('/me/profile/mode', { method: 'PUT', body: { mode } }));
   const shuffle = () => run(() => api('/me/profile/cover/shuffle', { method: 'POST' }));
-  const signOutAll = async () => { await api('/auth/sign-out-everywhere', { method: 'POST' }).catch(() => undefined); router.push('/'); router.refresh(); };
+  const signOutAll = async () => { await api('/auth/sign-out-everywhere', { method: 'POST' }).catch(() => undefined); clearCreateFlow(); router.push('/'); router.refresh(); };
   const del = async () => {
     try { await api('/me', { method: 'DELETE' }); localStorage.clear(); router.push('/?deleted=1'); router.refresh(); } catch (e) { setErr((e as ApiError).message); }
   };
