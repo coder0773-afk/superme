@@ -210,7 +210,7 @@ export function CreateFlow() {
         <div className="onb-head"><h1>Here’s your draft{c.name ? ', ' + firstName(c.name) : ''}</h1><p>Read it through. Want something changed? Just say it in your own words.</p></div>
         <div className="review-grid mt-24">
           <div className="preview-frame"><div className="bar"><span className="dots"><i /><i /><i /></span><span className="url">{SITE_HOST}/{previewId}-····</span></div>
-            <div className="inner" id="draft-preview"><ProfileView id={previewId} content={showAccountEmail && !c.contact.email && me.user?.email ? { ...c, contact: { ...c.contact, email: me.user.email } } : c} coverSeed={0} preview /></div></div>
+            <div className="inner" id="draft-preview"><ProfileView id={previewId} content={c} coverSeed={0} preview /></div></div>
           <aside className="stack">
             <div className="card"><div className="card-title"><MessageSquareText /> Change anything</div><p className="small muted mt-8">Tell us what to add, remove or reword.</p>
               <textarea id="refine" className="textarea mt-16" rows={4} maxLength={1500} value={refineText} onChange={(e) => setRefineText(e.target.value)} placeholder="e.g. Add that I speak French and German. Make the headline more fun. Remove my phone number." />
