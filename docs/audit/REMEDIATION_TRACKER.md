@@ -1,6 +1,6 @@
 # Super Me — Remediation Tracker
 
-Last updated: 2026-12-06 (Stage 1 audit complete). **No remediation has started. It is waiting for owner approval.**
+Last updated: 2026-12-07. Stage 1 audit complete; remediation in progress (one commit per finding; see the status column and the fix log).
 
 Status values: Open · In Progress · Fixed — Pending Verification · Verified Fixed · Accepted Risk · Not Applicable.
 "Approval" marks a change to product semantics, a destructive step, or something that needs AWS or GitHub access, and so needs an explicit owner decision before work starts.
@@ -9,10 +9,10 @@ Status values: Open · In Progress · Fixed — Pending Verification · Verified
 
 | Step | Why | Status |
 |---|---|---|
-| P-1. Install Node 22 and pnpm 10 (corepack) and Docker on the dev machine, or use a dev container | No build, typecheck or test could run during the audit | Open |
-| P-2. Initialise git (`git init`, first commit of the current tree) | The folder has no git history, so diffs and rollback are impossible. CLAUDE.md §4 requires reviewing diffs | Open — Approval |
-| P-3. Run the baseline: `pnpm install --frozen-lockfile`, `pnpm -r build`, `pnpm -r typecheck`, the shared unit tests, the API integration tests and Playwright | Record the green or red baseline before any change | Open |
-| P-4. Run `pnpm audit --prod` and gitleaks | Dependency and secret status is unverified | Open |
+| P-1. Install Node 22 and pnpm 10 (corepack) and Docker on the dev machine, or use a dev container | No build, typecheck or test could run during the audit | Done (2026-12-06): Node 22.23.5 and pnpm 10.28.0 (user-local install), Docker 29.10.1 running Postgres 17 and Redis 7 for the test suites |
+| P-2. Initialise git (`git init`, first commit of the current tree) | The folder has no git history, so diffs and rollback are impossible. CLAUDE.md §4 requires reviewing diffs | Done (2026-12-06, approved): baseline commit `7a36cbe`; each fix since is its own commit |
+| P-3. Run the baseline: `pnpm install --frozen-lockfile`, `pnpm -r build`, `pnpm -r typecheck`, the shared unit tests, the API integration tests and Playwright | Record the green or red baseline before any change | Done (2026-12-06): install, build, typecheck and shared unit tests green; API integration tests and Playwright run once Docker Postgres and Redis were up. Latest run (2026-12-07): API 78/78, web 29/29, shared 14/14, Playwright 4/4 |
+| P-4. Run `pnpm audit --prod` and gitleaks | Dependency and secret status is unverified | Partly done. `pnpm audit --prod`: no known vulnerabilities; full audit: 1 moderate, dev-only (esbuild via drizzle-kit). Re-run 2026-12-07, same result. **gitleaks not run**: not installed on this machine; a secret scan is still owed (local install, or in CI under SM-028) |
 
 ## Phased plan
 
@@ -103,9 +103,9 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | Evidence | `SECURITY_FINDINGS.md` and `PERFORMANCE_REPORT.md`, per finding |
 | Root cause | `INITIAL_AUDIT_REPORT.md` Appendix A, per finding |
 | Proposed fix | The "Change" column above |
-| Files changed | None, except SM-001 (see fix log) |
-| Regression tests | The "Regression test" or "Verification" column above. Written so far: SM-001 only |
-| Verification status | Not started, except SM-001 (see fix log). Baseline checks have since been run with Node 22.23.5 and pnpm 10.28.0: install, build, typecheck and shared unit tests pass; `pnpm audit --prod` reports no known vulnerabilities; the full audit reports 1 moderate dev-only advisory (esbuild via drizzle-kit). The API integration suite needs Postgres and Redis, which are not available on this machine |
+| Files changed | Per fix, in the fix log below |
+| Regression tests | The "Regression test" or "Verification" column above; tests written are listed per fix in the fix log |
+| Verification status | Per finding, in the status column and the fix log. Baseline and prerequisite results: P-1 to P-4 above |
 | Remaining risk | The full risk described in the finding, until it is fixed and verified |
 
 ## Fix log
