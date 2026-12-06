@@ -2,7 +2,8 @@ import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { LIMITS } from '@superme/shared';
 import { config } from '../config.js';
-import { hmac, otpCode } from '../common/crypto.js';
+import { hmac, otpCode, seal } from '../common/crypto.js';
+import { OTP_SEAL } from '../jobs/email.js';
 import { apiError } from '../common/errors.js';
 import { RateLimitService } from '../infra/rate-limit.service.js';
 import { QUEUES, REDIS } from '../infra/tokens.js';
@@ -59,7 +60,10 @@ export class OtpService {
     const code = otpCode();
     const stored: Stored = { h: this.digest(email, code), attempts: 0, sentAt: Date.now() };
     await this.redis.set(this.key(email), JSON.stringify(stored), 'EX', LIMITS.otpTtlSeconds);
-    await this.queues.email.add('otp', { to: email, template: 'otp', data: { code } }, { priority: 1 });
+    // The code travels to the worker encrypted (SM-006): Redis never holds it in plain text. The email queue also
+    // removes jobs once sent (queues.ts).
+    const sealedCode = seal(config().COOKIE_SECRET, OTP_SEAL, code);
+    await this.queues.email.add('otp', { to: email, template: 'otp', data: { sealedCode } }, { priority: 1 });
     return { resendIn: LIMITS.otpResendSeconds, ...(config().DEV_EXPOSE_OTP ? { devCode: code } : {}) };
   }
 

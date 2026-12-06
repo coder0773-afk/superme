@@ -44,6 +44,7 @@ export function config(): Config {
     if (!c.COOKIE_SECURE) throw new Error('COOKIE_SECURE must be true in production');
     if (!c.TURNSTILE_SECRET) throw new Error('TURNSTILE_SECRET is required in production');
     if (!c.REVALIDATE_SECRET) throw new Error('REVALIDATE_SECRET is required in production');
+    if (c.EMAIL_TRANSPORT !== 'ses') throw new Error('EMAIL_TRANSPORT must be ses in production (SM-006)');
   }
   cached = c;
   return c;

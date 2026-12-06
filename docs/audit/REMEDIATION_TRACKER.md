@@ -41,7 +41,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-020 | Low | Verified Fixed (atomic consume in SM-003; `ON CONFLICT` not needed while only one verify can pass) | (Same change as SM-003.) User insert with `ON CONFLICT` | 2 parallel correct verifications give one 200 and no 500 | SM-003 | No |
 | SM-004 | High | Fixed — Pending Verification (local tests pass; staging header chain, AWS checklist #4; see fix log) | `trustProxy` set to the hop count or CIDRs; one canonical client-IP header from `CloudFront-Viewer-Address`, trusted only from internal callers | Spoofed `X-Forwarded-For` ignored; per-IP limit holds with rotated `X-Forwarded-For` | — | Yes (confirm the hop chain on staging) |
 | SM-005 | High | Fixed — Pending Verification (local tests pass; staging: widget and alarm; see fix log) | Turnstile on anonymous draft creation; global daily AI budget in Redis plus alarm; SDK `maxRetries: 0`; cross-draft refine cap | Cookie-less, `X-Forwarded-For`-rotating draft spam is limited; budget exhaustion gives 429 or fallback; provider call count per job | SM-004 | No |
-| SM-006 | Med | Open | No plaintext code in the job (encrypt, or generate in the worker); `removeOnComplete` true and short `removeOnFail` for email; never log the OTP subject; refuse console transport in production | Redis scan finds no code after `otp/request`; console log contains no code | — | No |
+| SM-006 | Med | Verified Fixed (locally against Redis 7.4; see fix log) | No plaintext code in the job (encrypt, or generate in the worker); `removeOnComplete` true and short `removeOnFail` for email; never log the OTP subject; refuse console transport in production | Redis scan finds no code after `otp/request`; console log contains no code | — | No |
 
 ### Phase D — Data integrity and privacy
 
@@ -378,3 +378,26 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   2. CloudFront `stale-while-revalidate` behaviour (checklist #3). The window is already capped by `expireTime: 300` (SM-001).
   3. The outbox has no row-age metric. The stuck alarm covers persistent failure; a backlog gauge could come later with the observability work (SM-014).
   4. Graceful worker shutdown on Linux/ECS still needs checking (checklist #22).
+
+### SM-006 — Plaintext OTP codes in queue payloads and logs (2026-12-06) — Verified Fixed (locally)
+
+- **Root cause:** `OtpService.send` put the plain code in the BullMQ job, which Redis kept for up to 1,000 completed and 5,000 failed jobs, and the console transport logged the email subject, which contains the code.
+- **Change:**
+  1. **Sealed code:** `seal`/`open` helpers in `common/crypto.ts` use AES-256-GCM, with a key derived by HKDF from `COOKIE_SECRET` for the purpose `otp-email-job`. The worker already receives `COOKIE_SECRET` (`ecs.tf` `api_secrets`), so no infrastructure change is needed. Altered values or a different key are refused.
+  2. **Retention:** the email queue now removes jobs once sent and keeps at most 100 failed ones. This also covers the welcome and account-deletion emails, which hold an address.
+  3. **Logging:** the console transport logs `to` and `template`, never the subject. Only with `NODE_ENV=development` does it also print the code, since there is no inbox locally.
+  4. **Production:** `config.ts` refuses `EMAIL_TRANSPORT=console`.
+  5. **Rollout:** jobs queued by the previous version with a plain `code` are still sent.
+- **Files changed:** `apps/api/src/common/crypto.ts`, `auth/otp.service.ts`, `jobs/email.ts`, `infra/queues.ts`, `config.ts`; new test `apps/api/test/email-otp.test.ts`.
+- **Migration and infrastructure:** none. No API contract change.
+- **Regression tests** (5, Redis 7.4 in Docker):
+  - after `send`, a scan of every key, hash, list and sorted set in Redis does not contain the code, and the worker still decodes it;
+  - an altered sealed value, or one read with another key, throws;
+  - an old-format job still renders;
+  - the console log line has no code outside development;
+  - production config refuses the console transport.
+- **Commands run and results:** `tsc --noEmit` passes; `apps/api` `vitest run` **46/46** (6 files). With the original `otp.service.ts` (temporary `git show HEAD:` copy, restored), the Redis-scan test **fails**.
+- **Remaining risk:**
+  - The recipient address is still in the job while it waits, because it is needed to send it.
+  - Rotating `COOKIE_SECRET` makes codes queued at that moment undeliverable; the user just asks for a new one. Rotation is covered by SM-021.
+  - Old jobs already in a deployed Redis keep their plain codes until they age out. Those codes expire after 10 minutes.

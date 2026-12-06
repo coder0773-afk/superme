@@ -21,7 +21,8 @@ const defaultJobOptions = { attempts: 3, backoff: { type: 'exponential' as const
 export function createQueues(connection: Redis): Queues {
   return {
     drafts: new Queue<DraftJob>(QUEUE.drafts, { connection, defaultJobOptions: { ...defaultJobOptions, attempts: 2 } }),
-    email: new Queue<EmailJob>(QUEUE.email, { connection, defaultJobOptions: { ...defaultJobOptions, attempts: 5 } }),
+    // Email jobs hold an address (and, sealed, a sign-in code): drop them once sent, keep few failures (SM-006).
+    email: new Queue<EmailJob>(QUEUE.email, { connection, defaultJobOptions: { ...defaultJobOptions, attempts: 5, removeOnComplete: true, removeOnFail: 100 } }),
     revalidate: new Queue<RevalidateJob>(QUEUE.revalidate, { connection, defaultJobOptions }),
     maintenance: new Queue(QUEUE.maintenance, { connection, defaultJobOptions })
   };

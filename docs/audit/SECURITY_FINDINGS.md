@@ -207,7 +207,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-006 — Plaintext OTP codes and emails in BullMQ payloads
 
 - **Severity:** Medium.
-- **Status:** Confirmed. `dump.rdb` contains such jobs (see SM-007).
+- **Status:** Confirmed. `dump.rdb` contains such jobs (see SM-007). **Remediation: Verified Fixed (locally)**: the code is sealed with AES-256-GCM in the job, email jobs are removed once sent, the console transport no longer logs the code (and is refused in production). `apps/api/test/email-otp.test.ts` passes 5/5. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** `otp.service.ts:40`, `queues.ts:17,22`, `jobs/email.ts:38`.
 - **Evidence:**
   - `queues.email.add('otp', { to: email, template: 'otp', data: { code } })` puts the plaintext code and the email in a Redis job hash.
