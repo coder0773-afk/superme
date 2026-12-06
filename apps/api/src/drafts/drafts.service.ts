@@ -52,7 +52,10 @@ export class DraftsService {
   async update(owner: Owner, id: string, content: ProfileContent): Promise<DraftDto> {
     const d = await this.get(owner, id);
     if (d.status !== 'ready') throw apiError(HttpStatus.CONFLICT, 'not_ready', 'The draft isn’t ready yet.');
-    const row = (await this.db.update(drafts).set({ content, updatedAt: new Date() }).where(eq(drafts.id, id)).returning())[0]!;
+    // `photo` is server-owned (no upload yet): keep the draft's own, never the client's (SM-008). Publishing copies
+    // the draft, so a client value here would otherwise reach the public page.
+    const safe = { ...content, photo: d.content?.photo ?? '' };
+    const row = (await this.db.update(drafts).set({ content: safe, updatedAt: new Date() }).where(eq(drafts.id, id)).returning())[0]!;
     return toDto(row);
   }
 }

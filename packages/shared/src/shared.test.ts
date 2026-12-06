@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { autoHandle, checkHandleFormat, defaultVisibility, localDraft, publicContent, sanitizeDraft, coverSvg } from './index.js';
+import { autoHandle, checkHandleFormat, defaultVisibility, localDraft, ProfileContentSchema, publicContent, sanitizeDraft, coverSvg } from './index.js';
 
 const SOFIA = 'Hi, I’m Sofia Martins from Lisbon, Portugal. I tell Portugal’s food stories — home kitchens, street food and the people behind them. I’ve been creating for about 6 years and have around 1.4M followers on YouTube (youtube.com/@sofiaeatstheworld) and Instagram (@sofiaeatstheworld on Instagram). I studied journalism at the University of Lisbon. Off camera I love backpacking, home cooking and volunteering at community kitchens. I’m open to brand partnerships with food and travel brands, collaborations with other creators, and media interviews. I speak Portuguese, English and Spanish. Reach me at collabs@sofiaeats.com.';
 
@@ -58,4 +58,56 @@ describe('publicContent', () => {
 
 describe('cover', () => {
   it('is deterministic', () => { expect(coverSvg('abc', 1)).toBe(coverSvg('abc', 1)); expect(coverSvg('abc', 1)).not.toBe(coverSvg('abc', 2)); });
+});
+
+describe('profile links and contact fields (SM-008)', () => {
+  const withSocial = (website: string) => ProfileContentSchema.safeParse({ social: { website } });
+  const withFeatured = (url: string) => ProfileContentSchema.safeParse({ featured: [{ title: 'Work', url }] });
+
+  it('rejects script, data and other non-web schemes in every spelling', () => {
+    const bad = [
+      'javascript:alert(1)', 'JavaScript:alert(1)', '  javascript:alert(1)', 'java\tscript:alert(1)', 'javascript://example.com/%0aalert(1)',
+      'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==', 'vbscript:msgbox(1)', 'jav&#x61;script:alert(1)',
+      'file:///etc/passwd', 'ftp://example.com', 'mailto:a@example.com', 'http://localhost', 'https://', 'not a url',
+      'https://example.com/' + 'a'.repeat(200)
+    ];
+    for (const u of bad) {
+      expect(withSocial(u).success, u).toBe(false);
+      expect(withFeatured(u).success, u).toBe(false);
+    }
+  });
+
+  it('accepts ordinary addresses and completes bare ones to https', () => {
+    expect(withSocial('').success).toBe(true);
+    for (const [input, out] of [['https://example.com/me', 'https://example.com/me'], ['HTTP://Example.com', 'HTTP://Example.com'], ['linkedin.com/in/clara', 'https://linkedin.com/in/clara']]) {
+      const r = withSocial(input!);
+      expect(r.success, input).toBe(true);
+      expect(r.data!.social.website).toBe(out);
+    }
+  });
+
+  it('validates the contact email and phone', () => {
+    const contact = (c: object) => ProfileContentSchema.safeParse({ contact: c }).success;
+    expect(contact({ email: 'clara@example.com', phone: '+420 (601) 123-456' })).toBe(true);
+    expect(contact({ email: '', phone: '' })).toBe(true);
+    expect(contact({ email: 'x@y.co?bcc=all@evil.example' })).toBe(false);
+    expect(contact({ email: 'x@y.co?bcc=z' })).toBe(false);
+    expect(contact({ email: 'clara@example.com>x' })).toBe(false);
+    expect(contact({ phone: 'call me maybe' })).toBe(false);
+    expect(contact({ phone: '123<script>' })).toBe(false);
+  });
+
+  it('the public view drops unsafe values saved before validation existed', () => {
+    const stored = ProfileContentSchema.parse({ name: 'X' });
+    Object.assign(stored.social, { website: 'javascript:alert(1)', github: 'https://github.com/x' });
+    stored.featured = [{ type: 'Project', title: 'A', url: 'data:text/html,x', description: '' }, { type: 'Project', title: 'B', url: 'https://example.com', description: '' }];
+    stored.contact = { email: 'x@y.co?bcc=z@evil.example', phone: '<b>1</b>' };
+    stored.photo = 'javascript:alert(1)';
+    const out = publicContent(stored, defaultVisibility());
+    expect(out.social.website).toBe('');
+    expect(out.social.github).toBe('https://github.com/x');
+    expect(out.featured.map((f) => f.title)).toEqual(['B']);
+    expect(out.contact).toEqual({ email: '', phone: '' });
+    expect(out.photo).toBe('');
+  });
 });

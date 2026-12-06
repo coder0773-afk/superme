@@ -47,7 +47,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
-| SM-008 | Med | Open | URL, email and phone refinements in `ProfileContentSchema`; reject client `photo`; plan CSP tightening (report-only first) | Unit: bad schemes rejected; API: 400 on `PUT /me/profile` and `/drafts/:id`; e2e: rendered `href` values are safe | — | No |
+| SM-008 | Med | Fixed — Pending Verification (validation and public filter verified locally; CSP tightening still open; see fix log) | URL, email and phone refinements in `ProfileContentSchema`; reject client `photo`; plan CSP tightening (report-only first) | Unit: bad schemes rejected; API: 400 on `PUT /me/profile` and `/drafts/:id`; e2e: rendered `href` values are safe | — | No |
 | SM-009 | Med | Open — Approval (product) | Stop auto-publishing the account email, or make it an explicit opt-in | Publish with no contact email gives an empty public email | — | No |
 | SM-010 | Med | Verified Fixed (locally; see fix log) | Check the code before the consent check; identical responses for known and unknown emails | Same status and code for both | SM-003 | No |
 | SM-011 | Med | Open — Approval (product) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
@@ -456,3 +456,30 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - `apps/api` `vitest run`: **54/54**.
   - With the original controller and OTP service (temporary `git show HEAD:` copies, restored), the enumeration test **fails**.
 - **Remaining risk:** accounts that need consent and those that don't still differ, but only after a correct code, which only the inbox owner has.
+
+### SM-008 — Editor and draft-update input skip URL, email and phone validation (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:**
+  - URL, email and phone checks lived only in `sanitizeDraft`, so they applied to AI output and not to `PUT /drafts/:id` or `PUT /me/profile`.
+  - `photo` was ignored on profile edits but not on draft updates, and publishing copies the draft.
+- **Change:**
+  1. **Shared schema** (`packages/shared/src/schema.ts`): `ProfileContentSchema` validates `social.*`, `featured[].url`, `contact.email` and `contact.phone`. The editor, both update endpoints and the AI path now share one validator.
+     - **Links:** a bare address is completed to `https://`, then it must parse as http(s) with a dotted hostname and no `user:password@` part. Because anything without an http(s) scheme is prefixed with `https://`, an accepted value can never be `javascript:`, `data:` or similar.
+     - **Email:** `isEmail` was tightened to reject query, markup and quoting characters (`x@y.co?bcc=…` used to pass), so the address is safe after `mailto:`.
+     - **Phone:** digits, spaces, `+`, `( )`, `.` and `-` only.
+  2. **Photo:** `DraftsService.update` keeps the draft's own `photo` and ignores the client's, as `ProfilesService.update` already did.
+  3. **Public view:** `publicContent` drops links, contact values and a photo that fail these checks. This covers content saved before this fix without a data migration.
+- **Product behaviour:**
+  - The editor already validates with the shared schema before saving, so a bad link now shows a field message instead of being saved.
+  - Previously saved invalid values make the next save fail until the owner corrects them.
+  - Bare addresses such as `linkedin.com/in/x` are still accepted and saved with `https://`.
+- **Files changed:** `packages/shared/src/schema.ts`, `util.ts` (`isEmail`, `isUrl`), `public-view.ts`, `shared.test.ts`; `apps/api/src/drafts/drafts.service.ts`; `apps/api/test/api.test.ts`.
+- **Regression tests:**
+  - **Shared (4):** `javascript:` in mixed case, with leading whitespace, with an embedded tab or with `//`; `data:`, `vbscript:`, entity-encoded, `file:`, `ftp:`, `mailto:`, `localhost` and over-long values are rejected on social and featured links. Bare addresses are completed. Email and phone injection is rejected. The public view drops unsafe stored values.
+  - **API (2):** `PUT /drafts/:id` and `PUT /me/profile` return 400 for a `javascript:` link, a `data:` featured URL and a `?bcc=` email. A client photo is not stored on the draft and does not appear on the public profile.
+- **Commands run and results:**
+  - Shared **11/11**; `apps/api` **56/56**; `apps/web` `next build` and **24/24**; `pnpm -r typecheck` passes.
+  - With the original shared files and draft service (temporary `git show HEAD:` copies, rebuilt, then restored), both API tests **fail**: the link was accepted with 200, and the photo was published.
+- **Remaining risk / still open:**
+  1. **CSP:** `script-src 'unsafe-inline'` is still in place. Tightening it (nonces, plus `require-trusted-types-for` in report-only first) is a separate change that needs a browser test pass. Tracked as the open part of this finding.
+  2. The rendered `href` values have not yet been checked with Playwright end to end. That is the remaining verification item.

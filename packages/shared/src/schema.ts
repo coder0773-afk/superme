@@ -1,17 +1,29 @@
 import { z } from 'zod';
 import { OPEN_TO, PROFESSIONS, SOCIAL_KEYS } from './constants.js';
+import { isEmail, isUrl, normUrl } from './util.js';
 
 const s = (max: number) => z.string().trim().max(max).default('');
+
+/**
+ * One validator for every write path: editor, draft update and AI output (SM-008). These values become `href`s on
+ * the public page, so only http(s) addresses with a real hostname are accepted. A bare address ("site.com/me") is
+ * completed to https; anything else with a scheme (javascript:, data:, vbscript:) fails to parse or is refused.
+ */
+export const PHONE_RE = /^\+?[\d\s().-]{6,20}$/;
+const url = (max: number) => z.string().trim().max(max).transform(normUrl)
+  .refine((v) => v === '' || isUrl(v), 'Enter a web address, like https://example.com').default('');
+const email = z.string().trim().max(80).refine((v) => v === '' || isEmail(v), 'Enter a valid email address').default('');
+const phone = z.string().trim().max(20).refine((v) => v === '' || PHONE_RE.test(v), 'Use digits, spaces, +, ( ) and - only').default('');
 
 export const LocationSchema = z.object({ city: s(40), region: s(40), country: s(40) });
 export const ExperienceSchema = z.object({ role: s(80), org: s(80), start: s(20), end: s(20), description: s(300) });
 export const EducationSchema = z.object({ institution: s(100), qualification: s(100), year: s(4) });
 export const FeaturedSchema = z.object({
   type: z.enum(['Article', 'Project', 'Video', 'Portfolio']).default('Project'),
-  title: s(100), url: s(200), description: s(80)
+  title: s(100), url: url(200), description: s(80)
 });
 export const SocialSchema = z.object(
-  Object.fromEntries(SOCIAL_KEYS.map((k) => [k, s(200)])) as Record<(typeof SOCIAL_KEYS)[number], ReturnType<typeof s>>
+  Object.fromEntries(SOCIAL_KEYS.map((k) => [k, url(200)])) as Record<(typeof SOCIAL_KEYS)[number], ReturnType<typeof url>>
 );
 export const PersonalSchema = z.object({ about: s(320), languages: z.array(z.string().trim().max(30)).max(8).default([]) });
 
@@ -34,8 +46,9 @@ export const ProfileContentSchema = z.object({
   social: SocialSchema.default(Object.fromEntries(SOCIAL_KEYS.map((k) => [k, ''])) as never),
   featured: z.array(FeaturedSchema).max(6).default([]),
   openTo: z.array(z.enum(OPEN_TO)).default([]),
-  contact: z.object({ email: s(80), phone: s(20) }).default({ email: '', phone: '' }),
+  contact: z.object({ email, phone }).default({ email: '', phone: '' }),
   personal: PersonalSchema.default({ about: '', languages: [] }),
+  /** Set by the server only (no upload yet): client values are ignored on every write path (SM-008). */
   photo: s(300)
 });
 export type ProfileContent = z.infer<typeof ProfileContentSchema>;

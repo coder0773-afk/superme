@@ -5,7 +5,8 @@ export const hash = (s: string): number => {
 };
 export const slugify = (s: string): string =>
   String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
-export const isEmail = (s: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(s || '').trim());
+/** Plain addresses only: no query, markup or quoting characters, so a value is safe after `mailto:` (SM-008). */
+export const isEmail = (s: string): boolean => /^[^\s@?&<>"'(),;:\\[\]]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/i.test(String(s || '').trim());
 export const normUrl = (s: string): string => {
   s = String(s || '').trim();
   if (!s) return '';
@@ -13,7 +14,8 @@ export const normUrl = (s: string): string => {
   return s;
 };
 export const isUrl = (s: string): boolean => {
-  try { const u = new URL(s); return /^https?:$/.test(u.protocol) && u.hostname.includes('.'); } catch { return false; }
+  // No user:password@ part: "https://bank.com@evil.example" misleads visitors about where the link goes (SM-008).
+  try { const u = new URL(s); return /^https?:$/.test(u.protocol) && u.hostname.includes('.') && !u.username && !u.password; } catch { return false; }
 };
 export const prettyUrl = (u: string): string => String(u || '').replace(/^https?:\/\/(www\.)?/, '').replace(/\/$/, '');
 export const initials = (name: string): string =>

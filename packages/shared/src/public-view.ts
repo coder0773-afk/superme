@@ -1,4 +1,5 @@
-import { ProfileContent, Visibility } from './schema.js';
+import { PHONE_RE, ProfileContent, Visibility } from './schema.js';
+import { isEmail, isUrl } from './util.js';
 
 /** Strip everything the owner chose to hide. The API only ever returns this to visitors. */
 export function publicContent(c: ProfileContent, v: Visibility): ProfileContent {
@@ -15,6 +16,12 @@ export function publicContent(c: ProfileContent, v: Visibility): ProfileContent 
   if (!sec.personal) { out.personal = { about: '', languages: [] }; out.interests = []; }
   if (!sec.online) for (const k of Object.keys(out.social) as (keyof typeof out.social)[]) out.social[k] = '';
   if (!sec.featured) out.featured = [];
+  // Content saved before links were validated (SM-008) may still hold unsafe values: never hand them to visitors.
+  for (const k of Object.keys(out.social) as (keyof typeof out.social)[]) if (out.social[k] && !isUrl(out.social[k])) out.social[k] = '';
+  out.featured = out.featured.filter((f) => isUrl(f.url));
+  if (out.contact.email && !isEmail(out.contact.email)) out.contact.email = '';
+  if (out.contact.phone && !PHONE_RE.test(out.contact.phone)) out.contact.phone = '';
+  if (out.photo && !/^https:\/\//.test(out.photo)) out.photo = '';
   return out;
 }
 

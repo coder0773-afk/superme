@@ -285,3 +285,37 @@ describe('account', () => {
     expect(rows.length).toBe(0);
   });
 });
+
+describe('profile links and photo (SM-008)', () => {
+  const EVIL = 'javascript:fetch("/api/v1/me/export")';
+  it('unsafe links and contact values are refused on draft update and profile update', async () => {
+    const b = new Browser();
+    await b.signIn('links@example.com');
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    const content = (await b.req('GET', `/drafts/${d.body.id}`)).body.content;
+    const bad = [
+      { ...content, social: { ...content.social, website: EVIL } },
+      { ...content, featured: [{ type: 'Project', title: 'x', url: 'data:text/html,<script>alert(1)</script>', description: '' }] },
+      { ...content, contact: { ...content.contact, email: 'x@y.co?bcc=all@evil.example' } }
+    ];
+    for (const c of bad) expect((await b.req('PUT', `/drafts/${d.body.id}`, { content: c })).status).toBe(400);
+    const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link' });
+    expect(p.status).toBe(200);
+    for (const c of bad) expect((await b.req('PUT', '/me/profile', { content: c })).status).toBe(400);
+  });
+
+  it('a client-supplied photo never reaches the published profile', async () => {
+    const b = new Browser();
+    await b.signIn('photo@example.com');
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    const content = (await b.req('GET', `/drafts/${d.body.id}`)).body.content;
+    const u = await b.req('PUT', `/drafts/${d.body.id}`, { content: { ...content, photo: 'https://tracker.evil.example/p.gif' } });
+    expect(u.status).toBe(200);
+    expect(u.body.content.photo).toBe('');
+    const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link' });
+    const pub = await new Browser().req('GET', `/public/profiles/${p.body.handle}`);
+    expect(pub.body.content.photo).toBe('');
+  });
+});
