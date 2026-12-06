@@ -64,7 +64,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-013 | Med | Open — Approval (Terraform) | ECS `healthCheck` for the API; worker heartbeat plus `healthCheck` | Heartbeat fails when Redis is closed | — | Yes |
 | SM-014 | Med | Open — Approval (Terraform) | Metric filters and alarms: job failures, revalidate failures, queue age, AI fallback, SES bounces, WAF blocks; runbook with owners | Forced failure in staging raises an alarm | SM-031 | Yes |
 | SM-015 | Med | Fixed — Pending Verification (allowlist verified locally; `/health` stays reachable until SM-012; see fix log) | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |
-| SM-018 | Low | Verified Fixed (locally; staging: real widget hostname and action, AWS #24; see fix log) | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
+| SM-018 | Low | Verified Fixed (locally; staging: real widget hostname and action, AWS #27; see fix log) | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
 | SM-019 | Low | Open | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
 | SM-021 | Low | Open | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
 | SM-022 | Low | Open | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
@@ -516,7 +516,7 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Remaining risk:**
   1. `/api/v1/health` is still public until SM-012.
   2. The sitemap query is still unpaginated, but it now runs only for the web server, at most once an hour plus purges. Revisit with SM-037.
-  3. Confirm on staging that CloudFront forwards these paths unchanged (AWS checklist #23).
+  3. Confirm on staging that CloudFront forwards these paths as tested (AWS checklist #28).
 
 ### SM-018 — Turnstile fails open and is incomplete (2026-12-07) — Verified Fixed (locally)
 
@@ -542,6 +542,6 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Commands run and results:**
   - `apps/api` `vitest run`: **60/60**. `pnpm -r typecheck`: pass.
   - With the original service (temporary `git show HEAD:` copy, restored), all **4 new tests fail**.
-- **Remaining risk / staging (AWS checklist #24):**
+- **Remaining risk / staging (AWS checklist #27):**
   - Confirm that the real widget sends `action` and that siteverify returns the production hostname.
   - If staging uses Cloudflare's test keys, their answers carry a fixed test hostname and will be refused. Use a real site key for staging, with the staging domain added.
