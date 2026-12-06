@@ -1,0 +1,27 @@
+# API, worker and migrations share one image; the ECS task picks the command:
+#   node dist/main.js | node dist/worker.js | node node_modules/@superme/db/dist/migrate.js
+# Build from the repo root: docker build -f apps/api/Dockerfile -t superme-api .
+FROM node:22-bookworm-slim AS build
+ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH CI=true
+RUN corepack enable
+WORKDIR /repo
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json .npmrc tsconfig.base.json ./
+COPY packages/shared/package.json packages/shared/
+COPY packages/db/package.json packages/db/
+COPY apps/api/package.json apps/api/
+RUN pnpm install --frozen-lockfile --filter @superme/api...
+COPY packages packages
+COPY apps/api apps/api
+RUN pnpm --filter @superme/api... build \
+ && pnpm --filter @superme/api deploy --prod --legacy /out
+
+FROM node:22-bookworm-slim
+ENV NODE_ENV=production NODE_EXTRA_CA_CERTS=/app/rds-ca.pem
+WORKDIR /app
+# Amazon RDS certificate bundle, so DATABASE_SSL=true verifies the database certificate.
+ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-ca.pem
+COPY --from=build --chown=node:node /out ./
+USER node
+EXPOSE 4000
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD node -e "fetch('http://127.0.0.1:4000/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node", "dist/main.js"]

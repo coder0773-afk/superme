@@ -1,0 +1,51 @@
+import { z } from 'zod';
+
+const bool = z.enum(['true', 'false']).default('false').transform((v) => v === 'true');
+
+const Env = z.object({
+  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
+  API_PORT: z.coerce.number().default(4000),
+  DATABASE_URL: z.string().min(1),
+  REDIS_URL: z.string().default('redis://localhost:6379'),
+  APP_ORIGIN: z.string().url().default('http://localhost:3000'),
+  COOKIE_SECRET: z.string().min(32, 'COOKIE_SECRET must be at least 32 characters'),
+  COOKIE_SECURE: bool,
+  DEV_EXPOSE_OTP: bool,
+  ANTHROPIC_API_KEY: z.string().default(''),
+  AI_MODEL: z.string().default('claude-haiku-5-5'),
+  AI_TIMEOUT_MS: z.coerce.number().default(30_000),
+  EMAIL_TRANSPORT: z.enum(['console', 'ses']).default('console'),
+  EMAIL_FROM: z.string().default('Super Me <hello@superme.in>'),
+  AWS_REGION: z.string().default('ap-south-1'),
+  TURNSTILE_SECRET: z.string().default(''),
+  WEB_INTERNAL_URL: z.string().default('http://localhost:3000'),
+  REVALIDATE_SECRET: z.string().default(''),
+  SENTRY_DSN: z.string().default(''),
+  /** When set, publishes and privacy changes also invalidate the profile at the CDN edge. */
+  CLOUDFRONT_DISTRIBUTION_ID: z.string().default(''),
+  NOTICE_VERSION: z.string().default('2026-11-privacy-v1')
+});
+
+export type Config = z.infer<typeof Env>;
+
+let cached: Config | undefined;
+export function config(): Config {
+  if (cached) return cached;
+  const parsed = Env.safeParse(process.env);
+  if (!parsed.success) {
+    console.error('Invalid environment:', z.prettifyError(parsed.error));
+    process.exit(1);
+  }
+  const c = parsed.data;
+  if (c.NODE_ENV === 'production') {
+    if (c.DEV_EXPOSE_OTP) throw new Error('DEV_EXPOSE_OTP must be false in production');
+    if (!c.COOKIE_SECURE) throw new Error('COOKIE_SECURE must be true in production');
+    if (!c.TURNSTILE_SECRET) throw new Error('TURNSTILE_SECRET is required in production');
+    if (!c.REVALIDATE_SECRET) throw new Error('REVALIDATE_SECRET is required in production');
+  }
+  cached = c;
+  return c;
+}
+
+/** Test helper: re-read env. */
+export const resetConfig = () => { cached = undefined; };

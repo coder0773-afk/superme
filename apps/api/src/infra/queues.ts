@@ -1,0 +1,26 @@
+import { Queue } from 'bullmq';
+import type { Redis } from 'ioredis';
+
+export const QUEUE = { drafts: 'drafts', email: 'email', revalidate: 'revalidate', maintenance: 'maintenance' } as const;
+
+export type DraftJob = { draftId: string; kind: 'generate' | 'refine'; instruction?: string };
+export type EmailJob = { to: string; template: 'otp' | 'welcome' | 'account-deleted'; data: Record<string, string> };
+export type RevalidateJob = { handles: string[]; sitemap?: boolean };
+
+export interface Queues {
+  drafts: Queue<DraftJob>;
+  email: Queue<EmailJob>;
+  revalidate: Queue<RevalidateJob>;
+  maintenance: Queue;
+}
+
+const defaultJobOptions = { attempts: 3, backoff: { type: 'exponential' as const, delay: 1000 }, removeOnComplete: 1000, removeOnFail: 5000 };
+
+export function createQueues(connection: Redis): Queues {
+  return {
+    drafts: new Queue<DraftJob>(QUEUE.drafts, { connection, defaultJobOptions: { ...defaultJobOptions, attempts: 2 } }),
+    email: new Queue<EmailJob>(QUEUE.email, { connection, defaultJobOptions: { ...defaultJobOptions, attempts: 5 } }),
+    revalidate: new Queue<RevalidateJob>(QUEUE.revalidate, { connection, defaultJobOptions }),
+    maintenance: new Queue(QUEUE.maintenance, { connection, defaultJobOptions })
+  };
+}

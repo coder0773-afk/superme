@@ -1,0 +1,20 @@
+/* Production additions on top of the prototype design system. */
+body { font-family: var(--font-manrope), Manrope, system-ui, sans-serif; }
+.sr-only:focus { position: fixed; left: 12px; top: 12px; width: auto; height: auto; clip: auto; padding: 8px 12px; background: #fff; border-radius: 8px; z-index: 1000; }
+.pf-index a { all: unset; cursor: pointer; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.pf-index a:hover { background: var(--bg-2); color: var(--text); }
+.consent { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; color: var(--muted); margin-top: 12px; line-height: 1.45; }
+.consent input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--brand); flex-shrink: 0; }
+.consent a { color: var(--link); }
+.legal { max-width: 760px; }
+.legal h1 { font-size: 34px; letter-spacing: -.02em; }
+.legal h2 { font-size: 19px; margin-top: 32px; }
+.legal p, .legal li { color: var(--muted); line-height: 1.65; font-size: 15px; }
+.legal ul { padding-left: 20px; }
+.edit-grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
+.edit-list-item { border: 1px solid var(--border-soft); border-radius: var(--radius); padding: 16px; display: grid; gap: 12px; }
+.row-end { display: flex; justify-content: flex-end; gap: 8px; }
+.danger-zone { border: 1px solid var(--danger-soft); }
+.inline-err { color: var(--danger); font-size: 13px; display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+.inline-err svg { width: 16px; height: 16px; }
+.mode-cards { display: grid; gap: 10px; }

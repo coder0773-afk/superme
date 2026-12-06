@@ -1,0 +1,96 @@
+import { expect, test } from '@playwright/test';
+
+const uniq = () => Math.random().toString(36).slice(2, 8);
+
+test('home → story → draft → verify → publish → public profile → privacy → edit → sign out/in', async ({ page, isMobile }) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  const email = `e2e-${uniq()}@example.com`;
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: /Be known for who you/ })).toBeVisible();
+  await page.getByRole('link', { name: 'Create your identity' }).first().click();
+
+  // Step 1: tell your story (prefilled sample), generate
+  await expect(page.getByRole('heading', { name: 'Tell us about yourself' })).toBeVisible();
+  const story = page.getByLabel('About you, in your own words');
+  await story.fill(`Hi, I’m Maya Lindqvist, a wildlife photographer in Stockholm. I’ve been shooting for 9 years. Find me at instagram.com/mayashoots. Outside work I love birdwatching and trekking. I speak Swedish, English and German. Open to collaborations and media interviews. Email ${email}.`);
+  await page.getByRole('button', { name: /Generate my profile/ }).filter({ visible: true }).first().click();
+
+  // Review the draft
+  await expect(page.getByRole('heading', { name: /Here’s your draft, Maya/ })).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('#draft-preview')).toContainText('Maya Lindqvist');
+  await page.getByPlaceholder(/Add that I speak/).fill('Shorter, punchier headline.');
+  await page.getByRole('button', { name: 'Update my draft' }).click();
+  await expect(page.getByText('Changes so far')).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator('.dock-n')).toHaveText('1/3');
+  await page.getByRole('button', { name: /Looks good, continue/ }).click();
+
+  // Step 2: verify email (prefilled from the story; dev mode shows the code)
+  await expect(page.getByRole('heading', { name: 'Verify your email' })).toBeVisible();
+  await expect(page.getByLabel('Email address')).toHaveValue(email);
+  await page.getByRole('button', { name: 'Send verification code' }).click();
+  await expect(page.getByText(/Development mode/)).toBeVisible();
+  await page.getByRole('button', { name: 'Verify and continue' }).click();
+  await expect(page.getByText('Please tick the box to continue')).toBeVisible();
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button', { name: 'Verify and continue' }).click();
+
+  // Step 3: publish, searchable
+  await expect(page.getByRole('heading', { name: 'Almost there' })).toBeVisible();
+  await expect(page.locator('.acct-chip')).toContainText(email);
+  await expect(page.locator('.dock-n')).toHaveText('3/3');
+  await page.getByText('Public + search engines').click();
+  await page.getByRole('button', { name: /Publish my identity/ }).click();
+
+  // Public profile
+  await page.waitForURL(/\/maya-lindqvist-[a-z0-9]{4}\?published=1/);
+  const handle = new URL(page.url()).pathname.slice(1);
+  await expect(page.getByRole('heading', { level: 1, name: 'Maya Lindqvist' })).toBeVisible();
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /index, follow/);
+  await expect(page.locator('.owner-dock')).toBeVisible();
+
+  // Dashboard: make it private → public URL is not found for a visitor
+  await page.goto('/dashboard');
+  await expect(page.getByRole('heading', { name: /Maya/ })).toBeVisible();
+  await page.getByText('Private', { exact: true }).click();
+  await expect(page.getByText(/Your profile is private/)).toBeVisible();
+  const visitor = await page.context().browser()!.newPage();
+  await expect.poll(async () => (await visitor.goto(`/${handle}`))!.status(), { timeout: 15_000 }).toBe(404);
+  await page.getByRole('button', { name: 'Make it public' }).click();
+  await expect(page.getByText(/Your profile is private/)).toBeHidden();
+  await expect.poll(async () => (await visitor.goto(`/${handle}`))!.status(), { timeout: 15_000 }).toBe(200);
+  await expect(visitor.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+
+  // Edit: change the headline and see it live
+  await page.goto('/edit');
+  await page.getByLabel('Headline').fill('Wildlife photographer telling stories of the Nordic wild');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.getByText('Saved')).toBeVisible();
+  await expect.poll(async () => { await visitor.goto(`/${handle}`); return visitor.locator('.pf-headline').textContent(); }, { timeout: 15_000 })
+    .toBe('Wildlife photographer telling stories of the Nordic wild');
+
+  // Sign out, sign back in without re-consenting
+  if (isMobile) await page.getByRole('button', { name: 'Open menu' }).click();
+  else await page.getByRole('button', { name: 'Account menu' }).click();
+  await page.getByRole('button', { name: 'Sign out' }).click();
+  await page.goto('/sign-in');
+  await page.getByLabel('Email address').fill(email);
+  await page.getByRole('button', { name: 'Send sign-in code' }).click();
+  await page.getByRole('button', { name: 'Verify and continue' }).click();
+  await page.waitForURL('**/dashboard');
+  await expect(page.getByRole('heading', { name: /Maya/ })).toBeVisible();
+
+  expect(errors).toEqual([]);
+});
+
+test('example profile, sitemap and robots', async ({ page, request }) => {
+  const r = await page.goto('/oliver-grant');
+  expect(r!.status()).toBe(200);
+  await expect(page.getByRole('heading', { level: 1, name: 'Oliver Grant' })).toBeVisible();
+  expect(await page.locator('script[type="application/ld+json"]').count()).toBe(1);
+  expect((await request.get('/robots.txt')).status()).toBe(200);
+  expect(await (await request.get('/sitemap.xml')).text()).toContain('/oliver-grant');
+  expect((await request.get('/oliver-grant/opengraph-image')).headers()['content-type']).toBe('image/png');
+  expect((await page.goto('/no-such-person'))!.status()).toBe(404);
+});

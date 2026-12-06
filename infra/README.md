@@ -1,0 +1,37 @@
+# Infrastructure (AWS ap-south-1)
+
+Terraform in `terraform/` creates one environment per workspace (`staging`, `production`).
+
+| Piece | What it is |
+| --- | --- |
+| Network | VPC across 2 AZs, private subnets for everything, NAT per AZ in production |
+| Database | RDS PostgreSQL 17, Multi-AZ in production, encrypted, TLS enforced, 14-day point-in-time recovery, password managed by RDS |
+| Redis | ElastiCache Redis 7 with TLS and auth, `noeviction` (BullMQ needs it), replica in production |
+| Compute | ECS Fargate (ARM64): `web`, `api`, `worker` services plus a one-off `migrate` task; Service Connect for `http://api:4000` and `http://web:3000` |
+| Edge | CloudFront in front of an ALB that only accepts CloudFront (prefix list + secret header); WAF with AWS managed rules and a rate limit on sign-in and drafting |
+| Email | SES domain identity with DKIM, SPF and DMARC |
+| Monitoring | CloudWatch logs (30 days), alarms on 5xx, latency, DB CPU and connections, Redis memory, sent to an SNS email |
+
+## First-time setup
+
+1. Create an S3 bucket for Terraform state (versioned, encrypted) and a Route 53 hosted zone for your domain.
+2. Fill in `terraform/envs/<env>.tfvars` (domain, zone id, alarm email).
+3. Create a GitHub OIDC deploy role in AWS and set these GitHub variables: `AWS_DEPLOY_ROLE_ARN`, `TF_STATE_BUCKET`, `SITE_URL`, `TURNSTILE_SITE_KEY`. Add a reviewer to the `production` environment.
+4. First apply (from your machine):
+   ```bash
+   cd infra/terraform
+   terraform init -backend-config="bucket=<state-bucket>"
+   terraform workspace new staging
+   terraform apply -var-file=envs/staging.tfvars -var image_tag=<sha of an image you pushed>
+   ```
+5. Put the third-party keys into the `superme-<env>/app` secret: `ANTHROPIC_API_KEY` and `TURNSTILE_SECRET`.
+6. Ask AWS to move SES out of the sandbox for your account in ap-south-1, or OTP emails only reach verified addresses.
+7. Seed the example profile once by running the `migrate` task with the command `node dist/scripts/seed.js`.
+
+After that, every push to `main` deploys to staging: build images → run migrations → roll out → smoke test. Run the Deploy workflow by hand with `environment=production` to promote.
+
+## Notes
+
+- This Terraform was written and syntax-checked but has not been applied to a real account yet. Expect to fix small details on the first `plan`.
+- Migrations must stay backward-compatible (add, then backfill, then remove later), because the old code keeps running while new tasks start.
+- CloudFront invalidations cost $0.005 per path after the first 1,000 a month. Each publish or privacy change invalidates 2–3 paths.

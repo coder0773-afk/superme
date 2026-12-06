@@ -1,0 +1,72 @@
+name: Deploy
+# main → staging automatically. Production: run this workflow by hand with environment=production
+# (the "production" GitHub environment should require a reviewer).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, production]
+        default: staging
+
+permissions: { id-token: write, contents: read }
+concurrency:
+  group: deploy-${{ inputs.environment || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04-arm
+    environment: ${{ inputs.environment || 'staging' }}
+    env:
+      ENV: ${{ inputs.environment || 'staging' }}
+      TAG: ${{ github.sha }}
+      AWS_REGION: ap-south-1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Build and push images (arm64)
+        run: |
+          R=${{ steps.ecr.outputs.registry }}
+          docker build -f apps/api/Dockerfile -t $R/superme/api:$TAG .
+          docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=${{ vars.SITE_URL }} \
+            --build-arg NEXT_PUBLIC_TURNSTILE_SITE_KEY=${{ vars.TURNSTILE_SITE_KEY }} -t $R/superme/web:$TAG .
+          docker push $R/superme/api:$TAG
+          docker push $R/superme/web:$TAG
+      - uses: hashicorp/setup-terraform@v3
+      - name: Terraform apply (new task definitions)
+        working-directory: infra/terraform
+        run: |
+          terraform init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform workspace select -or-create $ENV
+          terraform apply -auto-approve -var-file=envs/$ENV.tfvars -var image_tag=$TAG \
+            -target=aws_ecs_task_definition.migrate -target=aws_ecs_task_definition.api \
+            -target=aws_ecs_task_definition.worker -target=aws_ecs_task_definition.web
+      - name: Run database migrations
+        working-directory: infra/terraform
+        run: |
+          CLUSTER=$(terraform output -raw ecs_cluster)
+          SUBNETS=$(terraform output -json private_subnets | jq -r 'join(",")')
+          SG=$(terraform output -raw app_security_group)
+          ARN=$(aws ecs run-task --cluster $CLUSTER --task-definition superme-$ENV-migrate --launch-type FARGATE \
+            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG]}" --query 'tasks[0].taskArn' --output text)
+          aws ecs wait tasks-stopped --cluster $CLUSTER --tasks $ARN
+          CODE=$(aws ecs describe-tasks --cluster $CLUSTER --tasks $ARN --query 'tasks[0].containers[0].exitCode' --output text)
+          test "$CODE" = "0" || { echo "migration failed"; exit 1; }
+      - name: Roll out services
+        working-directory: infra/terraform
+        run: |
+          terraform apply -auto-approve -var-file=envs/$ENV.tfvars -var image_tag=$TAG
+          CLUSTER=$(terraform output -raw ecs_cluster)
+          aws ecs wait services-stable --cluster $CLUSTER --services api worker web
+      - name: Smoke test
+        run: |
+          curl -fsS ${{ vars.SITE_URL }}/ > /dev/null
+          curl -fsS ${{ vars.SITE_URL }}/api/v1/health

@@ -1,0 +1,28 @@
+# Super Me — AWS Deployment Verification Checklist
+
+Status 2026-12-06: **nothing has been verified.** No AWS environment exists; the Terraform has never been applied (per `infra/README.md`). This file lists what must be checked on staging, and then production, before launch. Fill in the date, the command or console path, and the observed result for each item. Never run intrusive tests against production.
+
+| # | Check | Related finding | Method | Result |
+|---|---|---|---|---|
+| 1 | With `web_count >= 2`: public, then private, gives 404 on every request within the SLA, through CloudFront | SM-001 | Loop `curl -sI https://<site>/<handle>` for 10 minutes after the change; log status, `x-cache` and `age` | — |
+| 2 | Revalidate failure (web scaled to 0 briefly) does not leave a private profile public | SM-002 | Controlled fault injection on staging | — |
+| 3 | CloudFront honours or ignores `stale-while-revalidate` on ISR responses | SM-002 | Inspect response headers and `age` after s-maxage expiry | — |
+| 4 | API-derived client IP equals the real viewer IP; a spoofed `X-Forwarded-For` is ignored | SM-004 | Send spoofed `X-Forwarded-For`; read `sessions.ip` and `consents.ip` for the test account | — |
+| 5 | ALB to web is reachable only with `x-origin-verify`; direct ALB DNS access returns 403 | edge.tf | `curl https://origin.<domain>` without the header | — |
+| 6 | The origin secret header never appears in responses or logs | edge.tf | Response header dump; CloudWatch search | — |
+| 7 | An RDS failover does not take down cached public profiles | SM-012 | `aws rds reboot-db-instance --force-failover` (staging only) | — |
+| 8 | A hung or killed worker is detected and replaced; alarm fires | SM-013, SM-014 | Stop the worker's Redis access or send SIGSTOP in staging | — |
+| 9 | Alarms reach the SNS subscribers and have documented owners | SM-014 | Trigger a test alarm | — |
+| 10 | WAF rate rule does not block a normal create flow from one IP; managed rules do not block profile saves | SM-016 | Staging create and edit flows with Count mode first | — |
+| 11 | GitHub `production` environment: required reviewers, deployment branches limited to `main` | SM-017 | GitHub settings screenshot or API | — |
+| 12 | OIDC deploy role trust is limited to the repo, environment and branch; permissions are least-privilege | SM-017 | `aws iam get-role`, `get-role-policy` | — |
+| 13 | Rollback to the previous task definition works with the current schema | SM-017 | Staging rehearsal | — |
+| 14 | `/api/revalidate` is blocked from the internet | SM-023 | `curl -X POST https://<site>/api/revalidate` | — |
+| 15 | ECR scan findings reviewed or gated; images immutable | SM-024 | ECR console or API | — |
+| 16 | Terraform state bucket: versioning, encryption, public access block, restricted IAM | SM-024 | `aws s3api get-bucket-*` | — |
+| 17 | HTML is never served for RSC requests and RSC is never served for HTML requests; cache key contents | SM-032 | `curl` with and without the `RSC: 1` header | — |
+| 18 | RDS: not publicly accessible, `force_ssl`, PITR at 14 days, deletion protection in production; **restore test** | data.tf | Restore a snapshot to a scratch instance and run the smoke tests | — |
+| 19 | ElastiCache: TLS, auth, `noeviction`, not reachable outside `app` SG | data.tf | Console or API | — |
+| 20 | SES out of sandbox; DKIM, SPF and DMARC pass; bounce and complaint handling | email.tf | Send to a test inbox; check headers | — |
+| 21 | Secrets: `ANTHROPIC_API_KEY` and `TURNSTILE_SECRET` populated; none appear in task-definition environment or logs | secrets.tf | `aws ecs describe-task-definition`; CloudWatch search | — |
+| 22 | Graceful ECS deploy: no 5xx spike during rollout; worker drains on SIGTERM | ecs.tf | Deploy during a k6 test | — |

@@ -1,0 +1,197 @@
+import 'reflect-metadata';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import path from 'node:path';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { createDb, drafts, eq } from '@superme/db';
+import { Redis } from 'ioredis';
+
+const TEST_DB = process.env.TEST_DATABASE_URL ?? 'postgres://superme:superme@localhost:5432/superme_test';
+Object.assign(process.env, {
+  NODE_ENV: 'test', DATABASE_URL: TEST_DB, REDIS_URL: process.env.TEST_REDIS_URL ?? 'redis://localhost:6379/15',
+  COOKIE_SECRET: 'test-secret-test-secret-test-secret-123', DEV_EXPOSE_OTP: 'true', APP_ORIGIN: 'http://localhost:3000',
+  ANTHROPIC_API_KEY: '', TURNSTILE_SECRET: '', EMAIL_TRANSPORT: 'console'
+});
+
+const { createApp } = await import('../src/app.js');
+const { AiGateway } = await import('../src/ai/ai-gateway.js');
+const { runDraft } = await import('../src/jobs/drafts.js');
+
+let app: NestFastifyApplication;
+const { db, pool } = createDb(TEST_DB, 2);
+const ai = new AiGateway({ apiKey: '', model: '', timeoutMs: 0 });
+const ORIGIN = { origin: 'http://localhost:3000' };
+const STORY = 'Hi, I’m Clara Novak, a product designer in Prague. I design banking apps at Finlo and have 8 years of experience. Outside work I love pottery and trail running. Open to mentoring and freelance projects. Reach me at clara@example.com.';
+
+/** Minimal cookie jar over fastify.inject. */
+class Browser {
+  jar: Record<string, string> = {};
+  async req(method: string, url: string, payload?: unknown, headers: Record<string, string> = {}) {
+    const r = await app.inject({
+      method: method as 'GET', url, payload: payload as never,
+      headers: { ...ORIGIN, ...(payload ? { 'content-type': 'application/json' } : {}), cookie: Object.entries(this.jar).map(([k, v]) => `${k}=${v}`).join('; '), ...headers }
+    });
+    for (const c of r.cookies) { if (c.value && (!c.maxAge || c.maxAge > 0) && !(c.expires && new Date(c.expires) < new Date())) this.jar[c.name] = c.value; else delete this.jar[c.name]; }
+    return { status: r.statusCode, body: r.body ? JSON.parse(r.body) : null };
+  }
+  async signIn(email: string) {
+    const r = await this.req('POST', '/auth/otp/request', { email });
+    expect(r.status).toBe(200);
+    const v = await this.req('POST', '/auth/otp/verify', { email, code: r.body.devCode, acceptTerms: true, ageConfirmed: true });
+    expect(v.status).toBe(200);
+    return v.body;
+  }
+}
+
+async function makeReady(id: string) {
+  await runDraft(db, ai, { data: { draftId: id, kind: 'generate' }, attemptsMade: 0, opts: { attempts: 2 } });
+}
+
+beforeAll(async () => {
+  const api = path.resolve(import.meta.dirname, '..');
+  execFileSync('psql', [TEST_DB, '-q', '-c', 'drop schema if exists public cascade; drop schema if exists drizzle cascade; create schema public;'], { stdio: 'ignore' });
+  execFileSync('node', [path.resolve(api, '../../packages/db/dist/migrate.js')], { env: { ...process.env, DATABASE_URL: TEST_DB }, stdio: 'ignore' });
+  await new Redis(process.env.REDIS_URL!).flushdb();
+  app = await createApp();
+  await app.init();
+  await app.getHttpAdapter().getInstance().ready();
+});
+afterAll(async () => { await app?.close(); await pool.end(); });
+
+describe('three-step flow', () => {
+  it('drafts without an account, verifies, publishes and serves publicly', async () => {
+    const b = new Browser();
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    expect(d.status).toBe(201);
+    expect(b.jar.sm_anon).toBeTruthy();
+    await makeReady(d.body.id);
+    const got = await b.req('GET', `/drafts/${d.body.id}`);
+    expect(got.body.status).toBe('ready');
+    expect(got.body.content.name).toBe('Clara Novak');
+
+    // Another browser can't read it
+    expect((await new Browser().req('GET', `/drafts/${d.body.id}`)).status).toBe(404);
+
+    // Review edits are saved
+    const edited = { ...got.body.content, headline: 'Product designer making banking feel human' };
+    expect((await b.req('PUT', `/drafts/${d.body.id}`, { content: edited })).status).toBe(200);
+
+    // Step 2: verify email claims the draft
+    const v = await b.signIn('clara@example.com');
+    expect(v.created).toBe(true);
+    expect(b.jar.sm_session).toBeTruthy();
+    expect(b.jar.sm_anon).toBeUndefined();
+
+    // Step 3: publish
+    const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'indexed' });
+    expect(p.status).toBe(200);
+    expect(p.body.handle).toMatch(/^clara-novak-[a-z0-9]{4}$/);
+    expect(p.body.content.headline).toBe('Product designer making banking feel human');
+
+    const pub = await b.req('GET', `/public/profiles/${p.body.handle}`);
+    expect(pub.status).toBe(200);
+    expect(pub.body.mode).toBe('indexed');
+    const sm = await b.req('GET', '/public/sitemap');
+    expect(sm.body.map((x: { handle: string }) => x.handle)).toContain(p.body.handle);
+
+    // Hide email from visitors
+    const vis = { ...p.body.visibility, email: false };
+    await b.req('PUT', '/me/profile', { visibility: vis });
+    expect((await b.req('GET', `/public/profiles/${p.body.handle}`)).body.content.contact.email).toBe('');
+
+    // Link-only: served but out of the sitemap
+    await b.req('PUT', '/me/profile/mode', { mode: 'link' });
+    expect((await b.req('GET', `/public/profiles/${p.body.handle}`)).body.mode).toBe('link');
+    expect((await b.req('GET', '/public/sitemap')).body.map((x: { handle: string }) => x.handle)).not.toContain(p.body.handle);
+
+    // Private: indistinguishable from missing
+    await b.req('PUT', '/me/profile/mode', { mode: 'private' });
+    expect((await b.req('GET', `/public/profiles/${p.body.handle}`)).status).toBe(404);
+  });
+});
+
+describe('auth', () => {
+  it('rejects wrong codes and locks after 5 tries', async () => {
+    const b = new Browser();
+    await b.req('POST', '/auth/otp/request', { email: 'lock@example.com' });
+    for (let i = 0; i < 5; i++) expect((await b.req('POST', '/auth/otp/verify', { email: 'lock@example.com', code: '000000', acceptTerms: true, ageConfirmed: true })).body.error.code).toBe('wrong_code');
+    expect((await b.req('POST', '/auth/otp/verify', { email: 'lock@example.com', code: '000000', acceptTerms: true, ageConfirmed: true })).body.error.code).toBe('too_many_attempts');
+  });
+  it('enforces resend cooldown', async () => {
+    const b = new Browser();
+    expect((await b.req('POST', '/auth/otp/request', { email: 'cool@example.com' })).status).toBe(200);
+    const r = await b.req('POST', '/auth/otp/request', { email: 'cool@example.com' });
+    expect(r.status).toBe(429);
+    expect(r.body.error.code).toBe('resend_too_soon');
+  });
+  it('requires consent and age confirmation', async () => {
+    const b = new Browser();
+    const r = await b.req('POST', '/auth/otp/request', { email: 'young@example.com' });
+    const v = await b.req('POST', '/auth/otp/verify', { email: 'young@example.com', code: r.body.devCode, acceptTerms: true, ageConfirmed: false });
+    expect(v.status).toBe(400);
+    expect(v.body.error.code).toBe('consent_required');
+    // The code was not used up, so the person can tick the box and continue
+    const ok = await b.req('POST', '/auth/otp/verify', { email: 'young@example.com', code: r.body.devCode, acceptTerms: true, ageConfirmed: true });
+    expect(ok.status).toBe(200);
+  });
+  it('returning users sign in without re-consenting', async () => {
+    const b = new Browser();
+    await b.signIn('back@example.com');
+    await b.req('POST', '/auth/sign-out');
+    const c = new Browser();
+    const r = await c.req('POST', '/auth/otp/request', { email: 'back@example.com' });
+    expect((await c.req('POST', '/auth/otp/verify', { email: 'back@example.com', code: r.body.devCode })).status).toBe(200);
+  });
+  it('blocks cross-site writes and unauthenticated reads', async () => {
+    const b = new Browser();
+    expect((await b.req('POST', '/drafts', { story: STORY }, { origin: 'https://evil.example' })).status).toBe(403);
+    expect((await b.req('GET', '/me')).status).toBe(401);
+  });
+  it('signs out', async () => {
+    const b = new Browser();
+    await b.signIn('out@example.com');
+    expect((await b.req('GET', '/me')).status).toBe(200);
+    expect((await b.req('POST', '/auth/sign-out')).status).toBe(200);
+    expect((await b.req('GET', '/me')).status).toBe(401);
+  });
+});
+
+describe('ownership and limits', () => {
+  it('one user cannot publish another user’s draft', async () => {
+    const a = new Browser(); const bb = new Browser();
+    const d = await a.req('POST', '/drafts', { story: STORY });
+    await makeReady(d.body.id);
+    await a.signIn('owner-a@example.com');
+    await bb.signIn('owner-b@example.com');
+    expect((await bb.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link' })).status).toBe(404);
+    expect((await bb.req('GET', `/drafts/${d.body.id}`)).status).toBe(404);
+  });
+  it('caps anonymous drafts', async () => {
+    const b = new Browser();
+    for (let i = 0; i < 3; i++) expect((await b.req('POST', '/drafts', { story: STORY })).status).toBe(201);
+    expect((await b.req('POST', '/drafts', { story: STORY })).status).toBe(429);
+  });
+  it('validates input', async () => {
+    const r = await new Browser().req('POST', '/drafts', { story: 'too short' });
+    expect(r.status).toBe(400);
+    expect(r.body.error.code).toBe('invalid_input');
+  });
+});
+
+describe('account', () => {
+  it('exports and deletes', async () => {
+    const b = new Browser();
+    const d = await b.req('POST', '/drafts', { story: STORY });
+    await makeReady(d.body.id);
+    await b.signIn('del@example.com');
+    const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link' });
+    const ex = await b.req('GET', '/me/export');
+    expect(ex.body.account.email).toBe('del@example.com');
+    expect(ex.body.consents.length).toBe(2);
+    expect((await b.req('DELETE', '/me')).status).toBe(200);
+    expect((await b.req('GET', `/public/profiles/${p.body.handle}`)).status).toBe(404);
+    expect((await b.req('GET', '/me')).status).toBe(401);
+    const rows = await db.select().from(drafts).where(eq(drafts.id, d.body.id));
+    expect(rows.length).toBe(0);
+  });
+});

@@ -1,0 +1,75 @@
+import Anthropic from '@anthropic-ai/sdk';
+import {
+  DRAFT_JSON_SCHEMA, draftUserPrompt, Focus, localDraft, ProfileContent, PROMPT_VERSION, refineUserPrompt, sanitizeDraft, SYSTEM_PROMPT
+} from '@superme/shared';
+
+export interface DraftResult {
+  content: ProfileContent;
+  model: string;
+  promptVersion: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  latencyMs: number;
+}
+
+export class AiUnavailableError extends Error {}
+
+/**
+ * The only place that talks to a model. Prompts, model choice and cost logging live here,
+ * so the provider can be swapped without touching the rest of the app.
+ * With no API key it falls back to the rule-based drafter (dev, CI, outages).
+ */
+export class AiGateway {
+  private readonly client: Anthropic | null;
+  constructor(private readonly opts: { apiKey: string; model: string; timeoutMs: number }) {
+    this.client = opts.apiKey ? new Anthropic({ apiKey: opts.apiKey, timeout: opts.timeoutMs, maxRetries: 2 }) : null;
+  }
+
+  get mode(): 'anthropic' | 'local' { return this.client ? 'anthropic' : 'local'; }
+
+  async draft(story: string, focus: Focus, base?: Partial<ProfileContent>): Promise<DraftResult> {
+    const t0 = Date.now();
+    if (!this.client) return { content: localDraft(story, base), model: 'local-rules', promptVersion: PROMPT_VERSION, latencyMs: Date.now() - t0 };
+    return this.call(draftUserPrompt(story, focus), base, t0);
+  }
+
+  async refine(story: string, current: ProfileContent, instruction: string, focus: Focus): Promise<DraftResult> {
+    const t0 = Date.now();
+    if (!this.client) return { content: localRefine(current, instruction), model: 'local-rules', promptVersion: PROMPT_VERSION, latencyMs: Date.now() - t0 };
+    return this.call(refineUserPrompt(story, current, instruction, focus), current, t0);
+  }
+
+  private async call(user: string, base: Partial<ProfileContent> | undefined, t0: number): Promise<DraftResult> {
+    const msg = await this.client!.messages.create({
+      model: this.opts.model,
+      max_tokens: 2000,
+      system: SYSTEM_PROMPT,
+      tools: [{ name: 'save_profile', description: 'Save the structured profile.', input_schema: DRAFT_JSON_SCHEMA as unknown as Anthropic.Tool.InputSchema }],
+      tool_choice: { type: 'tool', name: 'save_profile' },
+      messages: [{ role: 'user', content: user }]
+    });
+    const block = msg.content.find((b) => b.type === 'tool_use');
+    if (!block || block.type !== 'tool_use') throw new AiUnavailableError('Model returned no profile');
+    return {
+      content: sanitizeDraft(block.input, base),
+      model: msg.model,
+      promptVersion: PROMPT_VERSION,
+      inputTokens: msg.usage?.input_tokens,
+      outputTokens: msg.usage?.output_tokens,
+      latencyMs: Date.now() - t0
+    };
+  }
+}
+
+/** Small deterministic edits so "refine" still does something without a model. */
+export function localRefine(current: ProfileContent, instruction: string): ProfileContent {
+  const p: ProfileContent = JSON.parse(JSON.stringify(current));
+  const i = instruction.toLowerCase();
+  if (/short|punch|concise/.test(i)) {
+    p.headline = p.headline.split(/[,—–-]/)[0]!.trim().slice(0, 70);
+    p.about = (p.about.match(/^[^.!?]+[.!?]/) || [p.about])[0]!.trim();
+  }
+  if (/professional|formal/.test(i)) p.about = p.about.replace(/!+/g, '.');
+  if (/open to/.test(i) && p.openTo.length) p.headline = `${p.headline.replace(/\.$/, '')} · Open to ${p.openTo[0]!.toLowerCase()}`.slice(0, 120);
+  return p;
+}
