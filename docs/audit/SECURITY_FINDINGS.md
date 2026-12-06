@@ -64,7 +64,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-001 — Privacy changes are not enforced across web tasks (per-task ISR cache)
 
 - **Severity:** Critical. Release blocker: "No private profile exposure through API, Next.js, ISR or CloudFront".
-- **Status:** Confirmed. Reproduced locally on 2026-12-06 with two standalone web instances (`apps/web/test/privacy-cache.test.ts`): 8 of 10 checks failed on the unfixed code. **Remediation: Fixed — Pending Verification** (local regression suite passes 10/10; API integration test written but not yet run; CloudFront/ALB verification pending). See the fix log in `REMEDIATION_TRACKER.md`.
+- **Status:** Confirmed. Reproduced locally on 2026-12-06 with two standalone web instances (`apps/web/test/privacy-cache.test.ts`): 8 of 10 checks failed on the unfixed code. **Remediation: Fixed — Pending Verification** (two-instance web suite 10/10; API meta test passes against Postgres and Redis; CloudFront/ALB staging verification pending). See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** web (Next.js ISR), worker (revalidation), edge (CloudFront), ECS.
 - **Evidence:**
   - `apps/web/app/[handle]/page.tsx:15` sets `export const revalidate = 86400`, so each profile page is cached for 24 hours. `apps/web/lib/server-api.ts:17` tags the data fetch with `profile:<handle>`.
@@ -125,7 +125,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-003 — OTP attempt counter is not atomic, and verification is not throttled
 
 - **Severity:** High. Leads to account takeover.
-- **Status:** Confirmed in code. A concurrency exploit test is pending.
+- **Status:** Confirmed in code and by test: the unfixed code evaluated 50 of 50 concurrent guesses. **Remediation: Verified Fixed (locally)**: atomic Lua verify plus a per-IP limit; `apps/api/test/otp.test.ts` passes 8/8 against Redis 7.4. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** `apps/api/src/auth/otp.service.ts` (`verify`), `auth.controller.ts`, WAF.
 - **Evidence:**
   - `otp.service.ts:44-59`: `verify()` does `GET otp:<email>`, compares in JavaScript, then `TTL` and `SET` with `attempts + 1`. This read-modify-write is not atomic. N concurrent wrong guesses all read the same `attempts` value, and later writes overwrite earlier ones, so the 5-attempt cap does not bound concurrent guesses.

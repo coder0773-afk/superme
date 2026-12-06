@@ -144,7 +144,8 @@ describe('public privacy check (SM-001)', () => {
     await b.req('PUT', '/me/profile/mode', { mode: 'private' });
     expect((await meta()).status).toBe(404);
     await b.req('PUT', '/me/profile/mode', { mode: 'link' });
-    expect(epochs.has(await take())).toBe(false);
+    const seen = new Set(epochs);
+    expect(seen.has(await take())).toBe(false); // back to public: a new epoch, never an old render's
 
     expect((await app.inject({ method: 'GET', url: '/public/profiles/nobody-here-zz/meta' })).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url: '/public/profiles/%2e%2e/meta' })).statusCode).toBe(404);

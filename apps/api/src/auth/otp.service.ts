@@ -2,7 +2,7 @@ import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import type { Redis } from 'ioredis';
 import { LIMITS } from '@superme/shared';
 import { config } from '../config.js';
-import { hmac, otpCode, safeEqual } from '../common/crypto.js';
+import { hmac, otpCode } from '../common/crypto.js';
 import { apiError } from '../common/errors.js';
 import { RateLimitService } from '../infra/rate-limit.service.js';
 import { QUEUES, REDIS } from '../infra/tokens.js';
@@ -11,8 +11,30 @@ import type { Queues } from '../infra/queues.js';
 type Stored = { h: string; attempts: number; sentAt: number };
 
 /**
+ * Checks a code in ONE atomic step (SM-003, SM-020): Redis runs the script without interleaving other commands,
+ * so concurrent guesses are counted one by one and a correct code can be used exactly once.
+ * KEYS[1] = otp key; ARGV[1] = HMAC of the submitted code; ARGV[2] = max wrong tries.
+ * Returns 'expired' | 'locked' | 'ok' | 'wrong:<attempts so far>'.
+ * Comparing HMACs with Lua `==` is not constant-time; that leaks nothing useful, because the attacker cannot
+ * compute the HMAC of a guess without the server key.
+ */
+const VERIFY_SCRIPT = `
+local raw = redis.call('GET', KEYS[1])
+if not raw then return 'expired' end
+local s = cjson.decode(raw)
+local max = tonumber(ARGV[2])
+if s.attempts >= max then redis.call('DEL', KEYS[1]); return 'locked' end
+if s.h == ARGV[1] then redis.call('DEL', KEYS[1]); return 'ok' end
+s.attempts = s.attempts + 1
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl <= 0 then redis.call('DEL', KEYS[1]) else redis.call('SET', KEYS[1], cjson.encode(s), 'PX', ttl) end
+return 'wrong:' .. s.attempts
+`;
+
+/**
  * Email one-time codes. Only an HMAC of the code is stored, in Redis, for 10 minutes.
- * Limits: one send per 30 s, 5 sends per email per hour, 20 per IP per hour, 5 wrong tries per code.
+ * Limits: one send per 30 s, 5 sends per email per hour, 20 per IP per hour, 5 wrong tries per code,
+ * 60 code checks per IP per hour.
  */
 @Injectable()
 export class OtpService {
@@ -41,22 +63,14 @@ export class OtpService {
     return { resendIn: LIMITS.otpResendSeconds, ...(config().DEV_EXPOSE_OTP ? { devCode: code } : {}) };
   }
 
-  /** Atomically-enough checks the code; deletes it on success or after too many attempts. */
-  async verify(email: string, code: string): Promise<void> {
-    const raw = await this.redis.get(this.key(email));
-    if (!raw) throw apiError(HttpStatus.BAD_REQUEST, 'code_expired', 'That code has expired. Ask for a new one.');
-    const s = JSON.parse(raw) as Stored;
-    if (s.attempts >= LIMITS.otpMaxAttempts) {
-      await this.redis.del(this.key(email));
-      throw apiError(HttpStatus.BAD_REQUEST, 'too_many_attempts', 'Too many wrong tries. Ask for a new code.');
-    }
-    if (!safeEqual(s.h, this.digest(email, code))) {
-      s.attempts += 1;
-      const ttl = await this.redis.ttl(this.key(email));
-      await this.redis.set(this.key(email), JSON.stringify(s), 'EX', Math.max(ttl, 1));
-      const left = LIMITS.otpMaxAttempts - s.attempts;
-      throw apiError(HttpStatus.BAD_REQUEST, 'wrong_code', left > 0 ? `That code isn’t right. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong tries. Ask for a new code.');
-    }
-    await this.redis.del(this.key(email));
+  /** Checks the code atomically. Deleted on success (single use), and on the first try after max wrong tries. */
+  async verify(email: string, code: string, ip: string | null): Promise<void> {
+    if (ip) await this.limits.hit(`otp:verify:ip:${ip}`, LIMITS.otpVerifyPerIpPerHour, 3600);
+    const r = String(await this.redis.eval(VERIFY_SCRIPT, 1, this.key(email), this.digest(email, code), LIMITS.otpMaxAttempts));
+    if (r === 'ok') return;
+    if (r === 'expired') throw apiError(HttpStatus.BAD_REQUEST, 'code_expired', 'That code has expired. Ask for a new one.');
+    if (r === 'locked') throw apiError(HttpStatus.BAD_REQUEST, 'too_many_attempts', 'Too many wrong tries. Ask for a new code.');
+    const left = LIMITS.otpMaxAttempts - Number(r.slice('wrong:'.length));
+    throw apiError(HttpStatus.BAD_REQUEST, 'wrong_code', left > 0 ? `That code isn’t right. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong tries. Ask for a new code.');
   }
 }

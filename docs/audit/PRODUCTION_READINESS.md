@@ -15,10 +15,10 @@ Assessment date: 2026-12-06 (after the Stage 1 audit). **Verdict: NOT READY.**
 | Database backups and restoration verified | ⚠ Unverified (no environment) | AWS checklist #18 |
 | Monitoring and actionable alerts configured | ❌ Fail | SM-013, SM-014 |
 | Resilient to Redis and database failures (no hangs) | ❌ Fail | SM-039, SM-012 |
-| No unbounded OTP or AI abuse paths | ❌ Fail | SM-003, SM-005 |
+| No unbounded OTP or AI abuse paths | ❌ Fail (OTP: SM-003 verified fixed locally; AI abuse SM-005 open) | SM-005 |
 | No plaintext authentication secrets | ❌ Fail | SM-006 |
 | Deployment and rollback documented | ⚠ Partial (deploy documented; rollback not) | SM-017 |
-| All critical regression tests pass | ⚠ Baseline not run; new tests not written | P-3 |
+| All critical regression tests pass | ⚠ Partial: API suite 12/12, OTP 8/8, web privacy 10/10, shared 7/7 (2026-12-06); Playwright e2e not yet run; regression tests for the remaining findings not yet written | P-3 |
 | Remaining risks and live-AWS gaps documented | ✅ | `AWS_DEPLOYMENT_VERIFICATION.md` |
 
 This file will be updated at the end of remediation (CLAUDE.md §3, step 8).

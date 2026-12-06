@@ -54,6 +54,9 @@ export const LIMITS = {
   otpResendSeconds: 30,
   otpPerEmailPerHour: 5,
   otpPerIpPerHour: 20,
+  // Code checks per IP per hour (SM-003). Generous enough for a shared office or mobile carrier NAT; per-email
+  // guessing is already bounded to otpPerEmailPerHour × otpMaxAttempts by the atomic attempt counter.
+  otpVerifyPerIpPerHour: 60,
   draftsPerUserPerDay: 10,
   draftsPerAnonPerDay: 3,
   anonDraftTtlDays: 7,

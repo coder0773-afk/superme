@@ -30,15 +30,15 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
-| SM-001 | **Crit** | Fixed — Pending Verification (see fix log; implemented as an authoritative proxy check plus epoch-keyed renders instead of a shared cache handler) | Shared Next.js cache handler on Redis, so revalidation reaches every web task. Add a fail-safe privacy guard on the profile and OG read path (privacy epoch or mode check) | Two Next.js instances: public, then private, gives 404 on **every** instance within the SLA; also hide-field, delete and OG image; concurrent reads during the change | P-1, P-3 | Final verification yes |
+| SM-001 | **Crit** | Fixed — Pending Verification (local web and API tests pass; staging/CloudFront check remaining; see fix log; implemented as an authoritative proxy check plus epoch-keyed renders instead of a shared cache handler) | Shared Next.js cache handler on Redis, so revalidation reaches every web task. Add a fail-safe privacy guard on the profile and OG read path (privacy epoch or mode check) | Two Next.js instances: public, then private, gives 404 on **every** instance within the SLA; also hide-field, delete and OG image; concurrent reads during the change | P-1, P-3 | Final verification yes |
 | SM-002 | High | Open | Transactional purge outbox, drained until success; dead-letter queue plus metric; missing `REVALIDATE_SECRET` is a startup error outside development | Revalidate endpoint fails N times and privacy still holds; Redis down at enqueue and the purge is not lost | SM-001 design | Partly (CloudFront SWR) |
 
 ### Phase C — High security
 
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
-| SM-003 | High | Open | Atomic OTP verify in a Lua script (increment first, then compare, then delete on success); per-email and per-IP verify limits | 50 concurrent wrong guesses give at most 5 evaluated; per-email cap across reissued codes | — | No |
-| SM-020 | Low | Open | (Same change as SM-003.) User insert with `ON CONFLICT` | 2 parallel correct verifications give one 200 and no 500 | SM-003 | No |
+| SM-003 | High | Verified Fixed (locally against Redis 7.4; fix log; per-email cap deliberately not added) | Atomic OTP verify in a Lua script (increment first, then compare, then delete on success); per-email and per-IP verify limits | 50 concurrent wrong guesses give at most 5 evaluated; per-email cap across reissued codes | — | No |
+| SM-020 | Low | Verified Fixed (atomic consume in SM-003; `ON CONFLICT` not needed while only one verify can pass) | (Same change as SM-003.) User insert with `ON CONFLICT` | 2 parallel correct verifications give one 200 and no 500 | SM-003 | No |
 | SM-004 | High | Open | `trustProxy` set to the hop count or CIDRs; one canonical client-IP header from `CloudFront-Viewer-Address`, trusted only from internal callers | Spoofed `X-Forwarded-For` ignored; per-IP limit holds with rotated `X-Forwarded-For` | — | Yes (confirm the hop chain on staging) |
 | SM-005 | High | Open | Turnstile on anonymous draft creation; global daily AI budget in Redis plus alarm; SDK `maxRetries: 0`; cross-draft refine cap | Cookie-less, `X-Forwarded-For`-rotating draft spam is limited; budget exhaustion gives 429 or fallback; provider call count per job | SM-004 | No |
 | SM-006 | Med | Open | No plaintext code in the job (encrypt, or generate in the worker); `removeOnComplete` true and short `removeOnFail` for email; never log the OTP subject; refuse console transport in production | Redis scan finds no code after `otp/request`; console log contains no code | — | No |
@@ -161,11 +161,47 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
     - `pnpm -r typecheck`: pass.
     - `pnpm -r build`: pass. Profile renders are ISR (●), and `/profile-render/missing` and the share image are dynamic.
     - `pnpm --filter @superme/shared test`: 7 passed.
-    - The new API test type-checks, but **was not run**: there is no Postgres or Redis here (`psql` ENOENT).
+    - API test (run 2026-12-06 against Postgres 17 and Redis 7.4 in Docker): `api.test.ts` **12 passed**, including "public privacy check (SM-001)".
 - **Found during the fix:** Next.js treats a proxy rewrite as external, and loops, when the server binds `127.0.0.1`, because NextURL renames loopback IPs to `localhost`. Production binds `0.0.0.0` (`apps/web/Dockerfile`) and is unaffected. The test binds `0.0.0.0` to match. Do not set `HOSTNAME=127.0.0.1` for the web server.
 - **Remaining risk / still to verify:**
-  1. Run the API integration test against Postgres and Redis (needs Docker).
+  1. ~~Run the API integration test against Postgres and Redis~~ Done: passes.
   2. In staging with `web_count >= 2` behind CloudFront and the ALB, measure the actual edge exposure window after a privacy change. Expected at most about 60 s plus a 300 s stale window. The worker's CloudFront invalidation usually clears it sooner.
   3. Optional Terraform cap on CloudFront `max_ttl` for profile paths. Needs approval.
   4. Load-test the extra meta call per origin request, together with SM-034 and SM-035.
   5. The purge path itself (SM-002: outbox and alerting) is still open. It now affects freshness only, not privacy.
+
+### SM-003 (+ SM-020) — OTP verify not atomic, not throttled (2026-12-06) — Verified Fixed (locally)
+
+- **Root cause:** `OtpService.verify` ran GET, compare and SET as separate Redis commands. Concurrent wrong guesses all saw the same attempt count, so the 5-try cap did not hold. Two concurrent correct codes both passed (SM-020). `POST /auth/otp/verify` had no rate limit.
+- **Change:**
+  - Verification is now one Redis Lua script (`VERIFY_SCRIPT` in `apps/api/src/auth/otp.service.ts`): read, check the lock, compare the HMAC, then either delete (success) or increment and re-store with the remaining TTL (wrong). Redis runs it without interleaving, so each guess is counted and a code is used at most once.
+  - New per-IP verify limit: `LIMITS.otpVerifyPerIpPerHour = 60`, checked before the script runs.
+  - The stored format (JSON with `h`, `attempts`, `sentAt`) and all error codes and messages are unchanged.
+- **Deliberately not done:** a per-email verify cap. The atomic counter already bounds guessing to 5 codes × 5 tries = 25 per email per hour (a success chance of about 1 in 40,000 per hour). A tighter per-email cap would let anyone lock a victim out of sign-in with a few bad guesses. Revisit if monitoring shows targeted guessing.
+- **Files changed:** `apps/api/src/auth/otp.service.ts`, `apps/api/src/auth/auth.controller.ts` (passes the client IP to verify), `packages/shared/src/constants.ts`, and the new test `apps/api/test/otp.test.ts`.
+- **Compatibility:**
+  - No migration and no infrastructure change.
+  - Codes issued before the deploy remain valid, because the format is unchanged.
+  - Uses `EVAL` (Lua with cjson), which ElastiCache for Redis 7 supports.
+  - The per-IP limit uses `req.ip`, which can be spoofed until SM-004 is fixed. The per-code attempt limit does not depend on the IP.
+- **Regression tests** (`apps/api/test/otp.test.ts`, needs Redis only):
+  - 50 concurrent wrong guesses: exactly 5 evaluated; the other 45 are refused unevaluated (`too_many_attempts` once, then `code_expired`, because the locked code is deleted, as before), and the real code is then refused.
+  - 20 concurrent correct submissions: exactly 1 succeeds, and a replay fails.
+  - A correct guess racing 29 wrong ones: at most 1 success and at most 5 wrong attempts evaluated.
+  - After 5 wrong tries even the right code fails; a wrong try does not extend the expiry; expired codes are refused.
+  - A new code invalidates the previous one.
+  - The per-IP limit applies across emails, and other IPs are unaffected.
+  - The existing `api.test.ts` "locks after 5 tries" test still describes the behaviour.
+- **Commands run and results:**
+  - `pnpm -r build`: pass. `pnpm -r typecheck`: pass. The test files type-check (`tsc` with test included).
+  - `vitest run test/otp.test.ts` against Redis 7.4.12 (Docker): **8 passed**, 3 runs out of 3. `vitest run test/api.test.ts` against Postgres 17 and Redis: **12 passed**.
+  - The same OTP tests against the **unfixed** `verify()` (temporary copy of the HEAD version, since removed): **4 failed**. All 50 concurrent wrong guesses were evaluated (cap: 5), 20 of 20 concurrent correct submissions succeeded (should be 1), 29 wrong guesses were evaluated in the race, and there was no per-IP limit. This confirms the tests detect the vulnerability.
+- **Remaining risk:**
+  - Verified locally only. ElastiCache uses the same Redis 7 `EVAL`; no AWS-specific behaviour is involved.
+  - A distributed attack across many IPs is still bounded only by the per-code limit (25 guesses per email per hour). Consider an alarm on the ratio of failed to successful verifications (SM-014).
+
+### Local test environment (2026-12-06)
+
+- Docker Desktop 4.101.0 (Engine 29.10.1) was installed with WSL2 on the audit machine.
+- The repository's `docker-compose.yml` services ran with the host ports remapped by a session-only override (not in the repo): Postgres on `127.0.0.1:55432` and Redis on `127.0.0.1:56379`. The machine already runs native PostgreSQL 16 and 17 Windows services that hold `0.0.0.0:5432`.
+- Test command: `TEST_DATABASE_URL=postgres://superme:superme@127.0.0.1:55432/superme_test TEST_REDIS_URL=redis://127.0.0.1:56379/15 pnpm --filter @superme/api test`, with `C:\Program Files\PostgreSQL\17\bin` on `PATH` for `psql`.
