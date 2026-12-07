@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft, BadgeCheck, Briefcase, Check, CircleAlert, GraduationCap, HandHeart, Handshake, Heart, House, Info, Languages,
-  Link as LinkIcon, Lock, MapPin, MessageSquareText, Pencil, Plus, Search, Star, UserRound
+  Link as LinkIcon, Lock, MapPin, MessageSquareText, Pencil, Plus, RotateCcw, Search, Star, UserRound
 } from 'lucide-react';
 import { DraftDto, firstName, Focus, LIMITS, MeDto, PrivacyMode, slugify } from '@superme/shared';
 import { api, ApiError, getDraft, getMe } from '@/lib/api';
@@ -13,7 +13,7 @@ import { Orb } from '@/components/Orb';
 import { ProfileView } from '@/components/ProfileView';
 import { AuthForm } from '@/components/AuthForm';
 import { Turnstile, turnstileEnabled } from '@/components/Turnstile';
-import { CREATE_FLOW_KEY } from '@/lib/create-store';
+import { clearCreateFlow, CREATE_FLOW_KEY } from '@/lib/create-store';
 
 type Stage = 'write' | 'review' | 'verify' | 'publish';
 type Saved = { stage: Stage; story: string; focus: Focus; draftId?: string; changes?: string[] };
@@ -69,6 +69,16 @@ export function CreateFlow() {
 
   const update = (patch: Partial<Saved>) => setS((x) => (x ? { ...x, ...patch } : x));
   const go = (stage: Stage) => { update({ stage }); setErr(''); window.scrollTo(0, 0); };
+  // Forget the story and draft on this browser after a confirm (SM-030), e.g. on a shared device. The draft on the
+  // server is not reachable without this browser's cookie and expires on its own.
+  const startOver = () => {
+    if (!window.confirm('Start over? Your story and this draft will be removed from this browser.')) return;
+    stopped.current = true;
+    clearCreateFlow();
+    setDraft(null); setRefineText(''); setErr('');
+    setS({ stage: 'write', story: '', focus: 'both' });
+    window.scrollTo(0, 0);
+  };
 
   const poll = useCallback(async (id: string): Promise<DraftDto> => {
     const t0 = Date.now();
@@ -220,6 +230,7 @@ export function CreateFlow() {
               <ErrBox />
             </div>
             <button className="btn btn-ghost" onClick={() => go('write')}><Pencil />Rewrite my story</button>
+            <button className="btn btn-ghost" onClick={startOver} disabled={!!busy}><RotateCcw />Start over</button>
           </aside>
         </div>
         <Dock onNext={() => go(me.user ? 'publish' : 'verify')} label={me.user ? 'Continue to publish' : 'Looks good, continue'} back="write" />

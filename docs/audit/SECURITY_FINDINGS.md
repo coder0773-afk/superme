@@ -571,7 +571,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-030 — Story text kept in `localStorage` after sign-out
 
-- **Status:** Confirmed, and by test on the unfixed build: the saved story was still in `localStorage` after sign-out. **Remediation: Verified Fixed (locally)**: both sign-out actions clear it. See the fix log in `REMEDIATION_TRACKER.md`.
+- **Status:** Confirmed, and by test on the unfixed build: the saved story was still in `localStorage` after sign-out. **Remediation: Verified Fixed (locally)**: both sign-out actions clear it, and the review step has a "Start over" button (owner decision 2026-12-07) that clears the story and draft from the browser after a confirm. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:** `create-flow.tsx:59` stores the story and draft state in `localStorage`. It is cleared on publish and on account deletion, but **not** on sign-out (`Header.tsx:27`). No session secrets are stored in the browser.
 - **Impact:** On a shared device, the next person can read the previous user's story.
 - **Remediation:** Clear the create-flow key on sign-out, and add a "discard draft" control.

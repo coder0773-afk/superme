@@ -1018,3 +1018,10 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - `apps/web/e2e/flow.spec.ts`: the main flow ends by deleting the account: a wrong code shows "That code isn’t right", the right one deletes, and the profile URL returns 404.
 - **Commands run and results:** API `tsc --noEmit` clean; `vitest run` **104/104** (11 files). Web `tsc --noEmit` clean; `next build`; Playwright against the rebuilt local stack **6/6** (desktop and mobile).
 - **Remaining:** none locally.
+
+### SM-030 (part 2) — "Start over" on the review step (2026-12-07) — Verified locally
+
+- **Owner decision:** add a "Start over" control.
+- **Change:** `apps/web/app/create/create-flow.tsx`: a "Start over" button under "Rewrite my story" (disabled while drafting). After `window.confirm` it stops any polling, calls `clearCreateFlow()`, drops the draft from the page and returns to an empty write step. Cancelling keeps everything. The server-side draft is left alone: only this browser's anonymous cookie can open it and it expires on its own (7 days anonymous).
+- **Test:** `apps/web/e2e/flow.spec.ts` "start over forgets the story and draft on this browser": cancel keeps the story in `localStorage`; confirm returns to an empty write step, `localStorage` holds neither the story nor a `draftId`, and a reload does not bring the story back.
+- **Commands run and results:** web `tsc --noEmit` clean; `next build`; Playwright **6/6** (both projects).
