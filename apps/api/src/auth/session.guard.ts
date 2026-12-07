@@ -1,6 +1,6 @@
 import { CanActivate, createParamDecorator, ExecutionContext, Injectable } from '@nestjs/common';
 import { SessionService } from './session.service.js';
-import { readSessionCookie, setSessionCookie } from '../common/cookies.js';
+import { HINT_COOKIE, readSessionCookie, setHintCookie, setSessionCookie } from '../common/cookies.js';
 import { unauthorized } from '../common/errors.js';
 import type { Req, Res } from '../common/request.js';
 
@@ -12,7 +12,10 @@ async function attach(sessions: SessionService, ctx: ExecutionContext): Promise<
   if (!s) return false;
   req.user = s.user;
   req.sessionId = s.sessionId;
-  if (legacy) setSessionCookie(ctx.switchToHttp().getResponse<Res>(), token!, (s.expiresAt.getTime() - Date.now()) / 1000);
+  const left = (s.expiresAt.getTime() - Date.now()) / 1000;
+  if (legacy) setSessionCookie(ctx.switchToHttp().getResponse<Res>(), token!, left);
+  // Sessions from before the hint existed (SM-034) get it on their next signed-in request.
+  else if (req.cookies?.[HINT_COOKIE] !== '1') setHintCookie(ctx.switchToHttp().getResponse<Res>(), left);
   return true;
 }
 

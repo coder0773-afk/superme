@@ -3,13 +3,13 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { Copy, Globe, Link as LinkIcon, Pencil, Share, X } from 'lucide-react';
 import type { PrivacyMode } from '@superme/shared';
-import { getMe } from '@/lib/api';
+import { getMeIfSignedIn } from '@/lib/api';
 
 /** Client-only extras on top of the cached profile: share/copy for visitors, an owner bar for the owner. */
 export function ProfileChrome({ handle, name, mode }: { handle: string; name: string; mode: PrivacyMode }) {
   const [owner, setOwner] = useState(false);
   const [copied, setCopied] = useState(false);
-  useEffect(() => { getMe().then((m) => setOwner(m.profile?.handle === handle)).catch(() => undefined); }, [handle]);
+  useEffect(() => { getMeIfSignedIn().then((m) => setOwner(m.profile?.handle === handle)).catch(() => undefined); }, [handle]);
   const url = typeof window !== 'undefined' ? window.location.origin + '/' + handle : '';
   const copy = async () => { try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { /* clipboard blocked */ } };
   const share = async () => {

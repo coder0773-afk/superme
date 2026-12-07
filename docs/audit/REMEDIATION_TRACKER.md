@@ -78,7 +78,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 
 | ID | Sev | Status | Change (only after a measured baseline) | Verification | Depends on | AWS? |
 |---|---|---|---|---|---|---|
-| SM-034 | Med | Open — needs measurement | Call `/me` on profile pages only when a signed-in hint cookie exists | Before and after: origin requests per profile view | P-3 | Staging |
+| SM-034 | Med | Fixed — measured locally (2 → 0 browser API calls per anonymous profile view); origin load to confirm on staging | Call `/me` on profile pages only when a signed-in hint cookie exists | Before and after: origin requests per profile view | P-3 | Staging |
 | SM-035 | Low | Open — needs measurement | Polling backoff, or SSE | Database queries per second during N create flows | — | No |
 | SM-036 | Low | Open — needs measurement | Size pools against concurrency and RDS `max_connections` | Pool wait time under burst | — | Staging |
 | SM-037 | Low | Open | Version and audit retention; batched deletes | `EXPLAIN` plus row growth | SM-033 | No |
@@ -1092,3 +1092,13 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Test:** `apps/api/test/api.test.ts` "exports and deletes" now checks the `activity` list, that a pending code and send counter exist before deletion and are gone after it, and that an `account-deleted` job for the address is queued. With the original service (temporary `git show HEAD:` copy, then restored) it **fails**.
 - **Commands run and results:** API `tsc --noEmit` clean; `vitest run` **111/111** (12 files).
 - **Performance note:** the export's audit query filters on `actor_user_id` and `subject`, which have no index (only `(action, created_at)`). Exports are rare and bounded to 1,000 rows, so this is acceptable until `audit_log` is large; then add an index on `actor_user_id` in a new migration, measured with `EXPLAIN (ANALYZE, BUFFERS)` first (PERFORMANCE_REPORT).
+
+### SM-034 — API calls on every public profile view (2026-12-07) — Fixed, measured locally
+
+- **Measurement before (local production build, Playwright, `apps/web/e2e/perf-profile-view.spec.ts`):** one anonymous view of `/oliver-grant` made **2** browser calls to `/api/v1/me` (the header and the profile's owner bar each asked), on desktop and on mobile. `/api/*` is never cached by CloudFront, so each view of a cached profile still cost two origin round trips (CloudFront → ALB → web → API). The finding had expected one; the header's call was the second.
+- **Change:**
+  - API (`apps/api/src/common/cookies.ts`, `auth/session.guard.ts`): a script-readable hint cookie `sm_signed_in=1` is set with the session cookie (same lifetime), cleared with it on sign-out, sign-out-everywhere and deletion, and added on the next signed-in request for sessions created before it existed. It holds no secret and authorisation never reads it (a request with only the hint gets 401).
+  - Web (`apps/web/lib/api.ts`): `getMeIfSignedIn()` returns "signed out" without a network call when the hint is absent, and removes a stale hint if `/me` answers 401. Used by `components/Header.tsx` and the profile chrome. Pages that need the account (dashboard, edit, create) still call `getMe()` unconditionally, so they also restore the hint for older sessions.
+- **Measurement after (same test, same build process):** **0** browser API calls per anonymous profile view, desktop and mobile. The test now asserts 0, so a regression fails CI.
+- **Tests:** `apps/api/test/api.test.ts` "signed-in hint cookie": set at sign-in (value `1`, not HttpOnly, with a lifetime; the session cookie stays HttpOnly), added for an older session on `/me`, not re-sent when present, worthless on its own (401), cleared on sign-out. API **112/112**. Playwright **10/10**, including the owner bar after publishing and sign-out/sign-in.
+- **Not measured here:** origin request rate and API p95 under real traffic; on staging compare ALB request count for `/api/v1/me` against profile page views (PERFORMANCE_REPORT). Signed-in visitors browsing other people's profiles still make the calls, by design (they need the header menu).

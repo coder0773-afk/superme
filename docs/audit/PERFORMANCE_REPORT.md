@@ -30,6 +30,7 @@ Everything below is a **hypothesis from code inspection** with a measurement pla
 - **Effect:** The README's claim that "visitor traffic never reaches the API or database" does not hold. Every visitor causes one CloudFront → ALB → Next.js → API round trip. Anonymous visitors get a 401 without touching the database (`session.service.ts:308`). Visitors who carry a session cookie, such as other Super Me users, cause a session lookup in the database. Web and API task load therefore grows with visitor traffic.
 - **Measure:** Use ALB request count by path and API p95 for `/me` during a staging load test, comparing profile views with and without the call.
 - **Candidate fix, after measurement:** Only call `/me` when a lightweight non-HttpOnly hint cookie (for example `sm_signed_in=1`, with no secret in it) is present, or render the owner bar from a client-side flag set at sign-in.
+- **Result (2026-12-07, local):** measured 2 browser API calls per anonymous profile view (the header also called `/me`); after the hint cookie, 0. Method and caveats in the SM-034 fix log (`REMEDIATION_TRACKER.md`). Origin load on staging still to be measured.
 
 ### SM-035 — Draft polling load (Low, Potential)
 

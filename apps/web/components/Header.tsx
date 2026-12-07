@@ -4,7 +4,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { LayoutDashboard, LogOut, Menu, Pencil, UserRound, X } from 'lucide-react';
 import type { MeDto } from '@superme/shared';
-import { api, getMe } from '@/lib/api';
+import { api, getMeIfSignedIn } from '@/lib/api';
 import { EXAMPLE_HANDLE } from '@/lib/site';
 import { clearCreateFlow } from '@/lib/create-store';
 import { Orb } from './Orb';
@@ -16,7 +16,7 @@ export function Header() {
   const [drawer, setDrawer] = useState(false);
   const path = usePathname();
   const router = useRouter();
-  useEffect(() => { getMe().then(setMe).catch(() => setMe({ user: null, profile: null })); }, [path]);
+  useEffect(() => { getMeIfSignedIn().then(setMe).catch(() => setMe({ user: null, profile: null })); }, [path]);
   useEffect(() => { setMenu(false); setDrawer(false); }, [path]);
   useEffect(() => {
     const on = () => document.body.classList.toggle('scrolled', window.scrollY > 8);

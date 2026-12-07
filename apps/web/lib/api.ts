@@ -29,4 +29,18 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
 }
 
 export const getMe = () => api<MeDto>('/me').catch((e: ApiError) => { if (e.status === 401) return { user: null, profile: null } as MeDto; throw e; });
+
+const SIGNED_OUT = { user: null, profile: null } as MeDto;
+/** The API sets this script-readable hint with the session cookie (SM-034). It holds no secret and grants nothing. */
+const HINT = 'sm_signed_in=1';
+/**
+ * For page chrome (header, owner bar on public profiles): skips the API call entirely when this browser has no
+ * signed-in hint, so anonymous visitors cost the origin nothing. Pages that need the account use getMe().
+ */
+export async function getMeIfSignedIn(): Promise<MeDto> {
+  if (typeof document === 'undefined' || !document.cookie.split('; ').includes(HINT)) return SIGNED_OUT;
+  const m = await getMe();
+  if (!m.user) document.cookie = 'sm_signed_in=; Max-Age=0; Path=/'; // stale hint: session ended elsewhere
+  return m;
+}
 export const getDraft = (id: string) => api<DraftDto>(`/drafts/${id}`);

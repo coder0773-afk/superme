@@ -309,6 +309,34 @@ describe('account', () => {
   });
 });
 
+describe('signed-in hint cookie (SM-034)', () => {
+  const hintOf = (r: { cookies: { name: string; value: string; httpOnly?: boolean; maxAge?: number }[] }) => r.cookies.find((c) => c.name === 'sm_signed_in');
+  it('is set with the session (readable by scripts, no secret), cleared on sign-out, and restored for older sessions', async () => {
+    const email = 'hint@example.com';
+    const otp = await app.inject({ method: 'POST', url: '/auth/otp/request', payload: { email }, headers: { ...ORIGIN, 'content-type': 'application/json', 'x-superme-client-ip': '10.34.0.1' } });
+    const v = await app.inject({ method: 'POST', url: '/auth/otp/verify', payload: { email, code: otp.json().devCode, acceptTerms: true, ageConfirmed: true }, headers: { ...ORIGIN, 'content-type': 'application/json', 'x-superme-client-ip': '10.34.0.1' } });
+    expect(v.statusCode).toBe(200);
+    const hint = hintOf(v)!;
+    expect(hint).toMatchObject({ value: '1' });
+    expect(hint.httpOnly).toBeFalsy();
+    expect(hint.maxAge).toBeGreaterThan(0);
+    const session = v.cookies.find((c) => c.name === 'sm_session')!;
+    expect(session.httpOnly).toBe(true);
+    // A session from before the hint existed: the next signed-in request adds it.
+    const me = await app.inject({ method: 'GET', url: '/me', headers: { cookie: `sm_session=${session.value}` } });
+    expect(me.statusCode).toBe(200);
+    expect(hintOf(me)).toMatchObject({ value: '1' });
+    const again = await app.inject({ method: 'GET', url: '/me', headers: { cookie: `sm_session=${session.value}; sm_signed_in=1` } });
+    expect(hintOf(again)).toBeUndefined(); // not re-sent when present
+    // The hint grants nothing on its own.
+    expect((await app.inject({ method: 'GET', url: '/me', headers: { cookie: 'sm_signed_in=1' } })).statusCode).toBe(401);
+    const out = await app.inject({ method: 'POST', url: '/auth/sign-out', headers: { ...ORIGIN, cookie: `sm_session=${session.value}; sm_signed_in=1` } });
+    expect(out.statusCode).toBe(200);
+    const cleared = hintOf(out)!;
+    expect(cleared.value === '' || (cleared.maxAge ?? 1) <= 0 || new Date(String((cleared as { expires?: Date }).expires)).getTime() < Date.now()).toBe(true);
+  });
+});
+
 describe('API responses are not cacheable by default (SM-017)', () => {
   const cc = async (method: string, url: string, payload?: unknown) => {
     const r = await app.inject({ method: method as 'GET', url, payload: payload as never, headers: { ...ORIGIN, ...(payload ? { 'content-type': 'application/json' } : {}) } });
