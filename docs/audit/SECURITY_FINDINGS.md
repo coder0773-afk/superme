@@ -399,7 +399,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-017 — Deployment pipeline controls
 
 - **Severity:** Medium.
-- **Status:** Requires live verification of the GitHub and AWS settings.
+- **Status:** Requires live verification of the GitHub and AWS settings. **Remediation: Fixed — Pending Verification (2026-12-07)**: application-only Deploy with a plan check, a reviewed Infra workflow, deploy and infra roles in Terraform with environment-scoped OIDC trust, a rollback path and runbook, and a wider smoke test. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `.github/workflows/deploy.yml:49,66`: full `terraform apply -auto-approve` on every push to `main` (staging). Any Terraform change merged to `main` is applied without a reviewed plan.
   - `deploy.yml:7`: `workflow_dispatch` can target `production` from **any ref** unless the `production` environment restricts deployment branches.

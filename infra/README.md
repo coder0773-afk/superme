@@ -20,7 +20,11 @@ Terraform in `terraform/` creates one environment per workspace (`staging`, `pro
    - server access logging or CloudTrail data events on the bucket, so state reads can be audited;
    - nobody else gets `s3:GetObject` on it: anyone who can read the state can read those secrets.
 2. Fill in `terraform/envs/<env>.tfvars` (domain, zone id, alarm email).
-3. Create a GitHub OIDC deploy role in AWS and set these GitHub variables: `AWS_DEPLOY_ROLE_ARN`, `TF_STATE_BUCKET`, `SITE_URL`, `TURNSTILE_SITE_KEY`. Add a reviewer to the `production` environment.
+3. GitHub Actions access (SM-017):
+   - Once per AWS account, create the OIDC provider: `aws iam create-open-id-connect-provider --url https://token.actions.githubusercontent.com --client-id-list sts.amazonaws.com`. Put its ARN, the repository (`owner/name`) and the state bucket name in `envs/<env>.tfvars` (`github_oidc_provider_arn`, `github_repository`, `tf_state_bucket`).
+   - The first apply (step 4) creates two roles per environment: `superme-<env>-deploy` (releases only) and `superme-<env>-infra` (full apply). Each trusts only jobs in one GitHub environment of this repository.
+   - In GitHub, create four environments: `staging`, `production`, `staging-infra`, `production-infra`. Give `production`, `staging-infra` and `production-infra` required reviewers, and limit all four to the `main` branch.
+   - Environment variables: `AWS_DEPLOY_ROLE_ARN` (that environment's deploy role) on `staging` and `production`; `AWS_INFRA_ROLE_ARN` (that environment's infra role) on `staging-infra` and `production-infra`. Repository-wide: `TF_STATE_BUCKET`, `SITE_URL`, `TURNSTILE_SITE_KEY`, and optionally `SMOKE_PROFILE_HANDLE` (a public profile the smoke test opens).
 4. First apply (from your machine):
    ```bash
    cd infra/terraform
@@ -32,7 +36,7 @@ Terraform in `terraform/` creates one environment per workspace (`staging`, `pro
 6. Ask AWS to move SES out of the sandbox for your account in ap-south-1, or OTP emails only reach verified addresses.
 7. Seed the example profile once by running the `migrate` task with the command `node dist/scripts/seed.js`.
 
-After that, every push to `main` deploys to staging: build images → run migrations → roll out → smoke test. Run the Deploy workflow by hand with `environment=production` to promote.
+After that, every push to `main` deploys the application to staging: build and scan images → task definitions → migrations → roll out → smoke test. Run the Deploy workflow by hand from `main` with `environment=production` to promote. A commit that changes infrastructure is refused by Deploy until it has been applied with the Infra workflow (reviewed plan). Rollback and both workflows: `docs/ops/ROLLBACK.md`.
 
 ## Notes
 

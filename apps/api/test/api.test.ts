@@ -297,6 +297,23 @@ describe('account', () => {
   });
 });
 
+describe('API responses are not cacheable by default (SM-017)', () => {
+  const cc = async (method: string, url: string, payload?: unknown) => {
+    const r = await app.inject({ method: method as 'GET', url, payload: payload as never, headers: { ...ORIGIN, ...(payload ? { 'content-type': 'application/json' } : {}) } });
+    return { status: r.statusCode, cc: r.headers['cache-control'] };
+  };
+  it('errors and private routes say no-store; the public sitemap keeps its own caching', async () => {
+    expect(await cc('GET', '/me')).toEqual({ status: 401, cc: 'no-store' });
+    expect(await cc('GET', '/drafts/00000000-0000-4000-8000-000000000000')).toMatchObject({ cc: 'no-store' });
+    expect(await cc('POST', '/auth/otp/request', { email: 'not-an-email' })).toEqual({ status: 400, cc: 'no-store' });
+    expect(await cc('GET', '/public/profiles/no-such-person')).toEqual({ status: 404, cc: 'no-store' });
+    expect(await cc('GET', '/health/live')).toMatchObject({ status: 200, cc: 'no-store' });
+    const sm = await cc('GET', '/public/sitemap');
+    expect(sm.status).toBe(200);
+    expect(sm.cc).toBeUndefined();
+  });
+});
+
 describe('deleting an account needs a fresh email code (SM-019)', () => {
   const alive = async (b: Browser) => (await b.req('GET', '/me')).status === 200;
 

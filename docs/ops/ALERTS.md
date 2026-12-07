@@ -44,7 +44,7 @@ The worker logs `queue.stats` every minute; none for 10 minutes. Sign-in emails,
 1. ECS console → `worker` service: is a task running? Check the stopped tasks' "stopped reason".
 2. Worker log: last lines before the gap. `heartbeat` or Redis errors point to Redis (see [data-tier](#data-tier)).
 3. If the task is running but silent, stop it; ECS starts a new one. If new tasks fail to start, roll back the last
-   deploy (`docs/ops/ROLLBACK.md`, when written under SM-017; until then redeploy the previous image tag).
+   deploy (`docs/ops/ROLLBACK.md`).
 
 Expected, not an incident: the worker service scaled to 0 on purpose. Disable the alarm while that lasts.
 
@@ -85,7 +85,7 @@ A service ran fewer tasks than its minimum for 10 minutes: tasks are crashing, f
 
 1. ECS console → service → stopped tasks → "stopped reason" and exit code.
 2. "Task failed container health checks": read that task's log. For the worker, see [heartbeat-write](#heartbeat-write).
-3. "CannotPullContainerError" or start failures right after a deploy: roll back to the previous image tag.
+3. "CannotPullContainerError" or start failures right after a deploy: roll back to the previous image tag (`docs/ops/ROLLBACK.md`).
 4. On a new environment this alarm can fire once before Container Insights has data; it clears by itself.
 
 ### alb-5xx

@@ -1,6 +1,9 @@
 name: Deploy
-# main → staging automatically. Production: run this workflow by hand with environment=production
-# (the "production" GitHub environment should require a reviewer).
+# Application releases only (SM-017). main → staging automatically. Production: run by hand from main with
+# environment=production; the "production" GitHub environment requires a reviewer and allows only main.
+# A commit that also changes infrastructure is refused here: apply it first with the Infra workflow (reviewed plan).
+# Rollback: run by hand with image_tag = the commit SHA of an earlier release; nothing is rebuilt and no migration
+# runs (docs/ops/ROLLBACK.md).
 on:
   push:
     branches: [main]
@@ -10,6 +13,10 @@ on:
         type: choice
         options: [staging, production]
         default: staging
+      image_tag:
+        description: "Rollback only: the commit SHA of an earlier release whose images are in ECR. Leave empty to release this commit."
+        type: string
+        default: ""
 
 permissions: { id-token: write, contents: read }
 concurrency:
@@ -22,9 +29,21 @@ jobs:
     environment: ${{ inputs.environment || 'staging' }}
     env:
       ENV: ${{ inputs.environment || 'staging' }}
-      TAG: ${{ github.sha }}
+      ROLLBACK_TAG: ${{ inputs.image_tag }}
       AWS_REGION: ap-south-1
     steps:
+      - name: Guard
+        # Production releases come from main only, even if the environment's branch rule is ever loosened.
+        run: |
+          if [ "$ENV" = production ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "Production deploys run from main only (this run: $GITHUB_REF)."; exit 1
+          fi
+          if [ -n "$ROLLBACK_TAG" ]; then
+            echo "$ROLLBACK_TAG" | grep -Eq '^[0-9a-f]{40}$' || { echo "image_tag must be a full 40-character commit SHA"; exit 1; }
+            echo "TAG=$ROLLBACK_TAG" >> "$GITHUB_ENV"
+          else
+            echo "TAG=$GITHUB_SHA" >> "$GITHUB_ENV"
+          fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
@@ -32,13 +51,22 @@ jobs:
           aws-region: ap-south-1
       - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
         id: ecr
+      - name: Rollback images exist
+        if: env.ROLLBACK_TAG != ''
+        run: |
+          for i in api web; do
+            aws ecr describe-images --repository-name superme/$i --image-ids imageTag=$TAG > /dev/null \
+              || { echo "No superme/$i image tagged $TAG in ECR"; exit 1; }
+          done
       - name: Build images (arm64)
+        if: env.ROLLBACK_TAG == ''
         run: |
           R=${{ steps.ecr.outputs.registry }}
           docker build -f apps/api/Dockerfile -t $R/superme/api:$TAG .
           docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=${{ vars.SITE_URL }} \
             --build-arg NEXT_PUBLIC_TURNSTILE_SITE_KEY=${{ vars.TURNSTILE_SITE_KEY }} -t $R/superme/web:$TAG .
       - name: Install Trivy
+        if: env.ROLLBACK_TAG == ''
         # SM-024: pinned release and checksum. Upgrade deliberately: both values change together.
         env:
           TRIVY_VERSION: 0.76.2
@@ -49,6 +77,7 @@ jobs:
           echo "${TRIVY_SHA256}  $f" | sha256sum -c -
           tar -xzf "$f" trivy
       - name: Scan images (block on fixable high or critical)
+        if: env.ROLLBACK_TAG == ''
         # SM-024: nothing is pushed while an image has a HIGH or CRITICAL vulnerability that has a fix. Exceptions go
         # in .trivyignore with a reason and an expiry date. Unfixed ones are listed in the log for review.
         run: |
@@ -58,20 +87,31 @@ jobs:
             ./trivy image --scanners vuln --severity HIGH,CRITICAL --exit-code 0 --no-progress --quiet $R/superme/$i:$TAG
           done
       - name: Push images
+        if: env.ROLLBACK_TAG == ''
         run: |
           R=${{ steps.ecr.outputs.registry }}
           docker push $R/superme/api:$TAG
           docker push $R/superme/web:$TAG
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
-      - name: Terraform apply (new task definitions)
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: New task definitions (plan, check, apply)
         working-directory: infra/terraform
+        # SM-017: a saved plan that check-plan.mjs has confirmed touches task definitions only. -target would also
+        # apply changed dependencies (an IAM role, say), so the check runs on the plan, not on the flags.
         run: |
-          terraform init -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
-          terraform workspace select -or-create $ENV
-          terraform apply -auto-approve -var-file=envs/$ENV.tfvars -var image_tag=$TAG \
+          terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform workspace select $ENV
+          terraform plan -input=false -lock-timeout=5m -out=tds.plan -var-file=envs/$ENV.tfvars -var image_tag=$TAG \
             -target=aws_ecs_task_definition.migrate -target=aws_ecs_task_definition.api \
             -target=aws_ecs_task_definition.worker -target=aws_ecs_task_definition.web
+          terraform show -json tds.plan | node ../scripts/check-plan.mjs task-definitions
+          terraform apply -input=false -lock-timeout=5m tds.plan
       - name: Run database migrations
+        if: env.ROLLBACK_TAG == ''
+        # Migrations are forward-only and must keep working with the previous release (infra/README.md), which is
+        # why a rollback skips this step.
         working-directory: infra/terraform
         run: |
           CLUSTER=$(terraform output -raw ecs_cluster)
@@ -82,13 +122,13 @@ jobs:
           aws ecs wait tasks-stopped --cluster $CLUSTER --tasks $ARN
           CODE=$(aws ecs describe-tasks --cluster $CLUSTER --tasks $ARN --query 'tasks[0].containers[0].exitCode' --output text)
           test "$CODE" = "0" || { echo "migration failed"; exit 1; }
-      - name: Roll out services
+      - name: Roll out services (plan, check, apply)
         working-directory: infra/terraform
         run: |
-          terraform apply -auto-approve -var-file=envs/$ENV.tfvars -var image_tag=$TAG
+          terraform plan -input=false -lock-timeout=5m -out=rollout.plan -var-file=envs/$ENV.tfvars -var image_tag=$TAG
+          terraform show -json rollout.plan | node ../scripts/check-plan.mjs rollout
+          terraform apply -input=false -lock-timeout=5m rollout.plan
           CLUSTER=$(terraform output -raw ecs_cluster)
           aws ecs wait services-stable --cluster $CLUSTER --services api worker web
       - name: Smoke test
-        run: |
-          curl -fsS ${{ vars.SITE_URL }}/ > /dev/null
-          curl -fsS ${{ vars.SITE_URL }}/api/v1/health
+        run: infra/scripts/smoke.sh "${{ vars.SITE_URL }}" "${{ vars.SMOKE_PROFILE_HANDLE }}"

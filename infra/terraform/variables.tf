@@ -60,3 +60,19 @@ variable "waf_count_mode" {
   type        = bool
   default     = false
 }
+variable "github_repository" {
+  description = "GitHub repository allowed to deploy, as owner/name (SM-017)."
+  type        = string
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", var.github_repository))
+    error_message = "Use owner/name, for example acme/superme."
+  }
+}
+variable "github_oidc_provider_arn" {
+  description = "ARN of this account's OIDC provider for token.actions.githubusercontent.com (created once per account; infra/README.md)."
+  type        = string
+}
+variable "tf_state_bucket" {
+  description = "Name of the S3 bucket holding Terraform state; the deploy role may read and write it (SM-017)."
+  type        = string
+}

@@ -1,0 +1,101 @@
+name: Infra
+# Reviewed infrastructure changes (SM-017). Run by hand from main.
+# The plan job prints the plan and a digest of its changes. The apply job waits for a reviewer on the "<env>-infra"
+# GitHub environment, plans again, and applies only if the new plan makes exactly the changes the reviewer read (same
+# digest). The plan file never leaves its job: it embeds secret values from state, and workflow artifacts are readable
+# by anyone with read access to the repository.
+# There is no plan on pull requests for the same reason: a plan reads the state, and pull-request code must not get
+# that access. Review the Terraform diff in the pull request, then the plan here.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        type: choice
+        options: [staging, production]
+        default: staging
+
+permissions: { id-token: write, contents: read }
+concurrency:
+  group: infra-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  ENV: ${{ inputs.environment }}
+  AWS_REGION: ap-south-1
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # The Deploy workflow's role: it can read the state, but cannot change IAM, network, data stores or the edge.
+    environment: ${{ inputs.environment }}
+    outputs:
+      digest: ${{ steps.plan.outputs.digest }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Guard
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "Infra changes are planned from main only (this run: $GITHUB_REF)."; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Plan
+        id: plan
+        working-directory: infra/terraform
+        run: |
+          terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform workspace select $ENV
+          # Keep the running release: plan with the image tag the services use now.
+          TAG=$(aws ecs describe-task-definition --task-definition superme-$ENV-api --query 'taskDefinition.containerDefinitions[0].image' --output text | sed 's/.*://')
+          echo "$TAG" | grep -Eq '^[0-9a-f]{40}$' || { echo "Could not read the running image tag"; exit 1; }
+          terraform plan -input=false -lock-timeout=5m -var-file=envs/$ENV.tfvars -var image_tag=$TAG -out=infra.plan
+          D=$(terraform show -json infra.plan | node ../scripts/plan-digest.mjs)
+          echo "digest=$D" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          # Terraform redacts sensitive values in this text rendering.
+          {
+            echo "Plan digest: $D"
+            echo '```'
+            terraform show -no-color infra.plan | tail -c 60000
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          rm -f infra.plan
+
+  apply:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    # Required reviewers on this environment are the approval: they read the plan in the plan job's summary first.
+    environment: ${{ inputs.environment }}-infra
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
+        with:
+          role-to-assume: ${{ vars.AWS_INFRA_ROLE_ARN }}
+          aws-region: ap-south-1
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Apply the reviewed changes
+        working-directory: infra/terraform
+        env:
+          REVIEWED: ${{ needs.plan.outputs.digest }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          terraform init -input=false -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+          terraform workspace select $ENV
+          terraform plan -input=false -lock-timeout=5m -var-file=envs/$ENV.tfvars -var image_tag=$TAG -out=infra.plan
+          D=$(terraform show -json infra.plan | node ../scripts/plan-digest.mjs)
+          if [ "$D" != "$REVIEWED" ]; then
+            echo "The plan changed since it was reviewed ($REVIEWED -> $D). Nothing was applied."
+            echo "Something else changed the state or the environment: run the workflow again and review the new plan."
+            exit 1
+          fi
+          terraform apply -input=false -lock-timeout=5m infra.plan

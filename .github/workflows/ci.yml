@@ -77,6 +77,8 @@ jobs:
         with:
           terraform_version: 1.17.3
           terraform_wrapper: false
+      - name: Deploy-safety script tests (check-plan, plan-digest)
+        run: node --test infra/scripts/check-plan.test.mjs
       - name: terraform fmt
         run: terraform -chdir=infra/terraform fmt -check -recursive
       - name: terraform validate

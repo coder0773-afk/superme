@@ -82,6 +82,13 @@ export async function createApp(): Promise<NestFastifyApplication> {
     requestContext.run({ requestId: req.id }, done);
   });
 
+  // Nothing the API answers is for a shared cache unless a route says so (SM-017 smoke test): errors, and everything
+  // outside /public/, default to no-store. The web tier's hourly sitemap fetch (/public/sitemap) keeps its behaviour.
+  f.addHook('onSend', async (req, reply, payload) => {
+    if (!reply.hasHeader('cache-control') && (reply.statusCode >= 400 || !req.url.startsWith('/public/'))) reply.header('cache-control', 'no-store');
+    return payload;
+  });
+
   // CSRF defence on top of SameSite=Lax cookies: state-changing requests must come from our own origin.
   const allowed = new URL(c.APP_ORIGIN).origin;
   f.addHook('onRequest', async (req, reply) => {
