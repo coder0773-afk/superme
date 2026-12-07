@@ -472,7 +472,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-023 — `/api/revalidate` is reachable from the internet
 
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Fixed — Pending Verification.** The route refuses any request that came through CloudFront (it carries `x-origin-verify`), even with the right secret, and a WAF rule always blocks the path. Verified locally; the WAF rule is validated but not applied. See the fix log in `REMEDIATION_TRACKER.md` and AWS checklist #35.
 - **Evidence:** The CloudFront `/api/*` behaviour forwards `/api/revalidate` to Next.js. It is protected by a 48-character secret compared in constant time (`route.ts`), so the risk is low.
 - **Remediation:** Block `/api/revalidate` at CloudFront or WAF and allow it only through Service Connect, or move it to a separate internal port.
 - **Regression test:** A request through the public origin returns 403.

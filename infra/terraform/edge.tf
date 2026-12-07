@@ -207,6 +207,39 @@ resource "aws_wafv2_web_acl" "edge" {
     allow {}
   }
 
+  # SM-023: the cache-purge route is for the worker only, which reaches the web tier over Service Connect, never
+  # through CloudFront. Always blocked, also in Count mode: no real visitor sends it. The route itself also refuses
+  # requests that came through CloudFront (apps/web/app/api/revalidate/route.ts).
+  rule {
+    name     = "block-internal-routes"
+    priority = 0
+    action {
+      block {}
+    }
+    statement {
+      byte_match_statement {
+        search_string         = "/api/revalidate"
+        positional_constraint = "STARTS_WITH"
+        field_to_match {
+          uri_path {}
+        }
+        text_transformation {
+          priority = 0
+          type     = "URL_DECODE"
+        }
+        text_transformation {
+          priority = 1
+          type     = "LOWERCASE"
+        }
+      }
+    }
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "internal-routes"
+      sampled_requests_enabled   = true
+    }
+  }
+
   rule {
     name     = "aws-common"
     priority = 1

@@ -68,7 +68,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-019 | Low | Fixed — Pending Verification (absolute lifetime and `__Host-` cookie verified locally; re-authentication for export and delete awaits a product decision; see fix log) | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
 | SM-021 | Low | Open | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
 | SM-022 | Low | Accepted Risk (owner decision 2026-12-07: keep CLAUDE.md §6.1; see fix log) | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
-| SM-023 | Low | Open — Approval (Terraform) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
+| SM-023 | Low | Fixed — Pending Verification (route check verified locally; WAF rule validated, not applied; staging check AWS #35; see fix log) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
 | SM-027 | Low | Fixed — Pending Verification (mocked-model tests pass; one real-model call to confirm the schema is accepted; see fix log) | Strict nested tool schema; escape delimiter tags; cost per job | Injection and malformed-output tests (mocked model) | — | No |
 | SM-031 | Info | Verified Fixed (locally; Sentry left optional, see fix log) | Request and job correlation IDs; optional Sentry with scrubbing | Log line carries `request_id` end to end | — | No |
 | SM-039 | Med | Verified Fixed (locally; failover timing on staging, AWS #7; see fix log) | Finite Redis retries and `commandTimeout` for the API client (BullMQ keeps `null`); pg `connectionTimeoutMillis` and `statement_timeout`; Fastify `requestTimeout`; web fetch timeouts; bounded readiness probe | Redis or Postgres stopped gives 503 within N s on `otp/request` and `/health` | — | No |
@@ -948,3 +948,18 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - The profile-path regex against 14 paths in Node: handles, mixed-case handles, a trailing slash and `/privacy` match; 2- and 31-character names, `/`, API, `_next`, image and sitemap paths do not.
 - **Not verifiable here:** WAF behaviour, and whether the limits suit real traffic (AWS checklist #34: Count-mode load test on staging, then blocking). The limits (1,500 polling, 1,000 profile pages, 100 sign-in) are starting points, not measurements.
 - **Remaining:** the app's own per-IP limit of 20 code requests per hour (`LIMITS.otpPerIpPerHour`) is stricter than the WAF and has the same shared-address problem; it is keyed on the real client address since SM-004. Review it with the staging load test. Long term, replacing draft polling with server-sent events would remove most of the polling traffic.
+
+### SM-023 — `/api/revalidate` reachable from the internet (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:** CloudFront's `/api/*` behaviour forwarded `/api/revalidate` to Next.js like any other path. Only the shared secret protected it.
+- **Change:**
+  - **Route (`apps/web/app/api/revalidate/route.ts`):** returns 404 when the request carries `x-origin-verify`, the header CloudFront adds to everything it forwards (`edge.tf`). The worker calls the route over Service Connect (`WEB_INTERNAL_URL`), which never carries it. The check runs before the secret is examined, so internet requests learn nothing about the secret.
+  - **WAF (`infra/terraform/edge.tf`):** rule `block-internal-routes` at priority 0 blocks paths starting with `/api/revalidate` after URL-decoding and lower-casing. Plain `block`: not affected by `waf_count_mode`, because no real visitor sends this request.
+- **Files changed:** `apps/web/app/api/revalidate/route.ts`, `apps/web/test/revalidate-edge.test.ts` (new, 3 tests), `infra/terraform/edge.tf`.
+- **Infrastructure impact:** one rule added to the web ACL (us-east-1). **Not applied.** The route check needs no infrastructure and ships with the web image.
+- **Regression tests** (production build): the worker's call (right secret, no edge header) purges and answers 200; with `x-origin-verify` present (a real-looking value, empty, or anything) the answer is 404 even with the right secret; a wrong secret still gets 401.
+- **Commands run and results:**
+  - `apps/web` `tsc --noEmit` clean; `next build`; `vitest run`: **34/34** (7 files), including the privacy-cache tests that use the purge route.
+  - With the original route (temporary `git show HEAD:` copy, web rebuilt, then restored and rebuilt), the edge-header test **fails**; the other two pass on both.
+  - Terraform 1.17.3 on a scratchpad copy: `validate` → valid; `fmt -check -recursive` → clean.
+- **Remaining:** staging check (AWS checklist #35).
