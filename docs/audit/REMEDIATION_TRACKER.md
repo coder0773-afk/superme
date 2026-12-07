@@ -50,7 +50,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-008 | Med | Fixed — Pending Verification (validation and public filter verified locally; CSP tightening still open; see fix log) | URL, email and phone refinements in `ProfileContentSchema`; reject client `photo`; plan CSP tightening (report-only first) | Unit: bad schemes rejected; API: 400 on `PUT /me/profile` and `/drafts/:id`; e2e: rendered `href` values are safe | — | No |
 | SM-009 | Med | Verified Fixed (locally; owner chose opt-in, 2026-12-07; see fix log) | Stop auto-publishing the account email, or make it an explicit opt-in | Publish with no contact email gives an empty public email | — | No |
 | SM-010 | Med | Verified Fixed (locally; see fix log) | Check the code before the consent check; identical responses for known and unknown emails | Same status and code for both | SM-003 | No |
-| SM-011 | Med | Open — Approval (product) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
+| SM-011 | Med | In Progress (owner chose longer secure suffix, 2026-12-07; generator verified locally; WAF rate rule follows in the Terraform batch; see fix log) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
 | SM-025 | Low | Verified Fixed (locally; migration 0002 to run on staging first; see fix log) | Forward migration: FK on `published_version_id`, trigger blocking version `UPDATE`; conflict-safe handle and profile inserts | Concurrent publish gives 200 or 409, never 500; version `UPDATE` raises | P-3 | No |
 | SM-026 | Low | Open — Approval (expiry semantics) | Extend expiry on claim; batched cleanup; stuck-draft sweeper; refine `jobId` | Stuck draft is recovered; duplicate job ignored | — | No |
 | SM-030 | Low | Verified Fixed (locally, Playwright; "discard draft" button not added; see fix log) | Clear the create-flow `localStorage` on sign-out | e2e: key removed | — | No |
@@ -781,3 +781,21 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - A draft with its own email, published with `true`: its own email is kept.
 - **Commands run and results:** `apps/api` and `apps/web` `tsc --noEmit` clean; the 3 tests pass. With the original controller and service (temporary `git show HEAD:` copies, restored), the first test **fails** (the sign-in email was published); the other two describe unchanged behaviour and pass on both.
 - **Remaining risk:** none known for new publishes. Profiles published before this change may already show the sign-in email; users can hide it in the editor. Notifying them is a product choice.
+
+### SM-011 (part 1) — Guessable "Public link" handles: secure 8-character suffix (2026-12-07) — In Progress
+
+- **Owner decision (2026-12-07):** longer random suffix for new handles; existing links keep working.
+- **Root cause:** `autoHandle` used 4 base-36 characters from `Math.random` (about 1.7 million options per name), so someone who knows a person's name could find their unlisted profile by trying suffixes.
+- **Change (`packages/shared/src/handle.ts`):**
+  - 8 characters from a 32-symbol alphabet without i, l, o, u: about 1.1 trillion options per name.
+  - Bytes from Web Crypto `getRandomValues` (Node 22 and browsers), one symbol per byte from its low 5 bits, which is unbiased because 256 is a multiple of 32.
+  - The name part is shortened to 21 characters so handles stay within the 30-character limit.
+- **Compatibility:** only new handles change. Existing handles, redirects and links are untouched; the handle format check already accepted these handles. UI and README examples now show 8 characters.
+- **Files changed:** `packages/shared/src/handle.ts`, `shared.test.ts`; `apps/web/app/create/create-flow.tsx`, `app/page.tsx` (examples); `apps/web/e2e/flow.spec.ts` and `apps/api/test/api.test.ts` (expected handle pattern); `README.md`.
+- **Migration and infrastructure:** none for this part.
+- **Regression test (shared):** a long name stays within 30 characters and valid; 2,000 handles all have 8-symbol suffixes from the alphabet, none repeat, and all 32 symbols occur; `Math.random` is never called; fixed bytes map to the expected symbols.
+- **Commands run and results:**
+  - `packages/shared` `vitest run`: **15/15**. With the original `handle.ts` (temporary `git show HEAD:` copy, restored) the new test **fails**.
+  - `apps/api` `tsc --noEmit` clean, `vitest run`: **81/81** (the flow test now expects an 8-character suffix).
+  - `apps/web` `tsc --noEmit` clean, `next build`, `vitest run`: **29/29**; Playwright **4/4** against the local stack.
+- **Remaining (part 2, Terraform):** a WAF rate rule on profile lookups, so guessing is also slowed at the edge. Older handles keep their 4-character suffix; owners who want a stronger link can republish from a new story. Whether to offer a "new link" button is a product choice.

@@ -89,7 +89,7 @@ describe('three-step flow', () => {
     // Step 3: publish
     const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'indexed' });
     expect(p.status).toBe(200);
-    expect(p.body.handle).toMatch(/^clara-novak-[a-z0-9]{4}$/);
+    expect(p.body.handle).toMatch(/^clara-novak-[0-9a-hjkmnp-tv-z]{8}$/);
     expect(p.body.content.headline).toBe('Product designer making banking feel human');
 
     const pub = await b.req('GET', `/public/profiles/${p.body.handle}`);

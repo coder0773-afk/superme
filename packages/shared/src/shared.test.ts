@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { autoHandle, checkHandleFormat, defaultVisibility, DRAFT_JSON_SCHEMA, draftUserPrompt, localDraft, neutraliseTags, ProfileContentSchema, publicContent, refineUserPrompt, sanitizeDraft, coverSvg } from './index.js';
 
 const SOFIA = 'Hi, I’m Sofia Martins from Lisbon, Portugal. I tell Portugal’s food stories — home kitchens, street food and the people behind them. I’ve been creating for about 6 years and have around 1.4M followers on YouTube (youtube.com/@sofiaeatstheworld) and Instagram (@sofiaeatstheworld on Instagram). I studied journalism at the University of Lisbon. Off camera I love backpacking, home cooking and volunteering at community kitchens. I’m open to brand partnerships with food and travel brands, collaborations with other creators, and media interviews. I speak Portuguese, English and Spanish. Reach me at collabs@sofiaeats.com.';
@@ -41,6 +41,30 @@ describe('handles', () => {
   it('auto handles are valid', () => {
     for (let i = 0; i < 50; i++) expect(checkHandleFormat(autoHandle('Sofia Martins')).ok).toBe(true);
     expect(checkHandleFormat(autoHandle('')).ok).toBe(true);
+  });
+  it('auto handle suffixes are long, secure and unambiguous (SM-011)', () => {
+    const SUFFIX = /-([0-9a-hjkmnp-tv-z]{8})$/;
+    // Fits the 30-character limit even for a long name, and stays valid.
+    const long = autoHandle('Maximilianus Alexandros Konstantinopoulos');
+    expect(long.length).toBeLessThanOrEqual(30);
+    expect(checkHandleFormat(long).ok).toBe(true);
+    // 2,000 handles: every suffix 8 base-32 characters, no i/l/o/u, no repeats, and every symbol used.
+    const seen = new Set<string>(); const symbols = new Set<string>();
+    for (let i = 0; i < 2000; i++) {
+      const m = SUFFIX.exec(autoHandle('Sofia Martins'));
+      expect(m).not.toBeNull();
+      seen.add(m![1]!); for (const ch of m![1]!) symbols.add(ch);
+    }
+    expect(seen.size).toBe(2000);
+    expect(symbols.size).toBe(32);
+    // Built from the secure byte source, not Math.random.
+    const spy = vi.spyOn(Math, 'random');
+    autoHandle('Sofia Martins');
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    // Each byte gives one symbol from its low 5 bits (so the 256 byte values cover the alphabet evenly).
+    expect(autoHandle('ab-test', () => new Uint8Array(8).fill(31))).toBe('ab-test-zzzzzzzz');
+    expect(autoHandle('ab-test', () => new Uint8Array(8).fill(32 + 10))).toBe('ab-test-aaaaaaaa');
   });
 });
 

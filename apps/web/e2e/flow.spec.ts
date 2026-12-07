@@ -44,7 +44,7 @@ test('home → story → draft → verify → publish → public profile → pri
   await page.getByRole('button', { name: /Publish my identity/ }).click();
 
   // Public profile
-  await page.waitForURL(/\/maya-lindqvist-[a-z0-9]{4}\?published=1/);
+  await page.waitForURL(/\/maya-lindqvist-[a-z0-9]{8}\?published=1/);
   const handle = new URL(page.url()).pathname.slice(1);
   await expect(page.getByRole('heading', { level: 1, name: 'Maya Lindqvist' })).toBeVisible();
   await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /index, follow/);

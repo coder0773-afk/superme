@@ -98,7 +98,7 @@ export default function Home() {
           <div className="band-head"><h2>Free to create.</h2><p>Make your identity for free. Plus, with ways for people to reach you, is coming soon.</p></div>
           <div className="pricing">
             <div className="price-card"><div className="pc-name">Free</div><div className="pc-price">₹0</div><p className="pc-d">Everything you need to show who you are.</p>
-              <ul>{['AI-drafted profile from your own words', 'Story, experience, links and featured work', 'Privacy and search engine controls', `Shareable link like ${SITE_HOST}/sofia-martins-4k2q`].map((t) => <li key={t}><Check />{t}</li>)}</ul>
+              <ul>{['AI-drafted profile from your own words', 'Story, experience, links and featured work', 'Privacy and search engine controls', `Shareable link like ${SITE_HOST}/sofia-martins-4k2q9xm7`].map((t) => <li key={t}><Check />{t}</li>)}</ul>
               <Link className="btn btn-outline btn-lg" href="/create">Create for free</Link></div>
             <div className="price-card plus"><span className="pc-badge">Coming soon</span><div className="pc-name">Plus</div><div className="pc-price">₹{PLUS_PRICE}<span>/year</span></div><p className="pc-d">Let people reach you, on your terms.</p>
               <ul>{['Everything in Free', 'Connect button on your profile', 'Topics people can pick when they reach out', `Your own link: ${SITE_HOST}/yourname`, 'Enquiry inbox, with WhatsApp and phone kept private until you accept'].map((t) => <li key={t}><Check />{t}</li>)}</ul>

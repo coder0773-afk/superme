@@ -209,7 +209,7 @@ export function CreateFlow() {
       <div className="container page"><div className="onb wide" id="onb">
         <div className="onb-head"><h1>Here’s your draft{c.name ? ', ' + firstName(c.name) : ''}</h1><p>Read it through. Want something changed? Just say it in your own words.</p></div>
         <div className="review-grid mt-24">
-          <div className="preview-frame"><div className="bar"><span className="dots"><i /><i /><i /></span><span className="url">{SITE_HOST}/{previewId}-····</span></div>
+          <div className="preview-frame"><div className="bar"><span className="dots"><i /><i /><i /></span><span className="url">{SITE_HOST}/{previewId}-········</span></div>
             <div className="inner" id="draft-preview"><ProfileView id={previewId} content={c} coverSeed={0} preview /></div></div>
           <aside className="stack">
             <div className="card"><div className="card-title"><MessageSquareText /> Change anything</div><p className="small muted mt-8">Tell us what to add, remove or reword.</p>
@@ -261,7 +261,7 @@ export function CreateFlow() {
           <label className="consent mt-16"><input type="checkbox" checked={showAccountEmail} onChange={(e) => setShowAccountEmail(e.target.checked)} />
             <span>Show my sign-in email (<b>{me.user.email}</b>) on my profile so people can contact me</span></label>
         )}
-        <p className="small muted mt-16">Your link will look like <b>{SITE_HOST}/{previewId}-4k2q</b>. You can hide your location, contact details or any section later.</p>
+        <p className="small muted mt-16">Your link will look like <b>{SITE_HOST}/{previewId}-4k2q9xm7</b>. You can hide your location, contact details or any section later.</p>
         <ErrBox />
       </div>
       <div className="card pad-lg"><span className="label">Preview</span><div className="preview-frame mt-8"><div className="inner"><ProfileView id={previewId} content={showAccountEmail && !c.contact.email && me.user?.email ? { ...c, contact: { ...c.contact, email: me.user.email } } : c} coverSeed={0} preview /></div></div></div>

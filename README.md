@@ -73,7 +73,7 @@ Owner   ──► CloudFront ──► Next.js ──/api/v1──► API ──
 
 1. **Tell your story and review the draft.** No account is needed. The draft belongs to the browser through an anonymous HTTP-only cookie (3 drafts a day). The owner can ask for changes in plain language.
 2. **Verify your email.** A 6-digit code, stored hashed in Redis, expires after 10 minutes and allows 5 tries. Resends wait 30 seconds, with limits per email and per IP. New accounts accept the privacy notice and confirm they are 18 or older, which is recorded. Verifying moves the anonymous draft into the account.
-3. **Publish.** The owner picks a visibility level. Free handles look like `name-4k2q`.
+3. **Publish.** The owner picks a visibility level. Free handles look like `name-4k2q9xm7` (8 random characters, so "Public link" profiles can't be guessed from a name; SM-011).
 
 ## Getting started
 
