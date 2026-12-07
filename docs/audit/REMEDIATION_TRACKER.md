@@ -53,7 +53,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-011 | Med | Fixed — Pending Verification (owner chose longer secure suffix, 2026-12-07; generator verified locally; WAF `limit-profile-lookups` validated, not applied; staging check AWS #34; see fix log parts 1 and 2) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
 | SM-025 | Low | Verified Fixed (locally; migration 0002 to run on staging first; see fix log) | Forward migration: FK on `published_version_id`, trigger blocking version `UPDATE`; conflict-safe handle and profile inserts | Concurrent publish gives 200 or 409, never 500; version `UPDATE` raises | P-3 | No |
 | SM-026 | Low | Verified Fixed (locally; owner chose 30 days for owned drafts, 2026-12-07; see fix log) | Extend expiry on claim; batched cleanup; stuck-draft sweeper; refine `jobId` | Stuck draft is recovered; duplicate job ignored | — | No |
-| SM-030 | Low | Verified Fixed (locally, Playwright; "discard draft" button not added; see fix log) | Clear the create-flow `localStorage` on sign-out | e2e: key removed | — | No |
+| SM-030 | Low | Verified Fixed (locally, Playwright; sign-out clears the story, and "Start over" added 2026-12-07; see fix log) | Clear the create-flow `localStorage` on sign-out | e2e: key removed | — | No |
 | SM-033 | Info | Partly fixed (technical items verified locally); retention, processor disclosure and export scope await legal review | Retention policy for consents and audit, processor disclosure, export scope, send the deletion email | Per legal decision | Legal | No |
 
 ### Phase E — Reliability and architecture
