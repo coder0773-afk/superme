@@ -84,7 +84,50 @@ test('home → story → draft → verify → publish → public profile → pri
   await page.waitForURL('**/dashboard');
   await expect(page.getByRole('heading', { name: /Maya/ })).toBeVisible();
 
+  // Delete the account: needs a fresh code from the inbox (SM-019). Dev mode returns the code in the API response.
+  await page.getByLabel(/To delete your account, type/).fill('delete');
+  const sent = page.waitForResponse((r) => r.url().endsWith('/api/v1/me/delete/code'));
+  await page.getByRole('button', { name: 'Email me a code' }).click();
+  const { devCode } = await (await sent).json() as { devCode: string };
+  await expect(page.getByText(`Enter the 6-digit code we sent to ${email}`)).toBeVisible();
+  const del = page.getByRole('button', { name: 'Delete my account' });
+  await expect(del).toBeDisabled();
+  await page.getByLabel(/Enter the 6-digit code/).fill(String((Number(devCode) + 1) % 1_000_000).padStart(6, '0'));
+  await del.click();
+  await expect(page.getByText(/That code isn’t right/)).toBeVisible();
+  await page.getByLabel(/Enter the 6-digit code/).fill(devCode);
+  await del.click();
+  await page.waitForURL(/\/\?deleted=1/);
+  await expect.poll(async () => (await visitor.goto(`/${handle}`))!.status(), { timeout: 15_000 }).toBe(404);
+
   expect(errors).toEqual([]);
+});
+
+test('start over forgets the story and draft on this browser (SM-030)', async ({ page }) => {
+  const KEY = 'sm.create.v1';
+  const STORY = `Hi, I’m Ines Duarte, a marine biologist in Lisbon studying seagrass meadows. ${Math.random().toString(36).slice(2, 8)}. I love sailing and teaching kids about the ocean.`;
+  await page.goto('/create');
+  await page.getByLabel('About you, in your own words').fill(STORY);
+  await page.getByRole('button', { name: /Generate my profile/ }).filter({ visible: true }).first().click();
+  await expect(page.getByRole('heading', { name: /Here’s your draft, Ines/ })).toBeVisible({ timeout: 30_000 });
+  expect(await page.evaluate((k) => localStorage.getItem(k), KEY)).toContain('Ines Duarte');
+
+  // Cancelling the confirm keeps everything.
+  page.once('dialog', (d) => d.dismiss());
+  await page.getByRole('button', { name: 'Start over' }).click();
+  await expect(page.getByRole('heading', { name: /Here’s your draft, Ines/ })).toBeVisible();
+  expect(await page.evaluate((k) => localStorage.getItem(k), KEY)).toContain('Ines Duarte');
+
+  // Confirming clears the story and the draft id, and returns to an empty write step.
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: 'Start over' }).click();
+  await expect(page.getByRole('heading', { name: 'Tell us about yourself' })).toBeVisible();
+  await expect(page.getByLabel('About you, in your own words')).toHaveValue('');
+  const saved = await page.evaluate((k) => localStorage.getItem(k), KEY);
+  expect(saved ?? '').not.toContain('Ines');
+  expect(saved ?? '').not.toContain('draftId');
+  await page.reload();
+  await expect(page.getByLabel('About you, in your own words')).not.toHaveValue(STORY);
 });
 
 test('example profile, sitemap and robots', async ({ page, request }) => {

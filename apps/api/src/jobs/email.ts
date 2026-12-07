@@ -20,6 +20,13 @@ export function render(job: EmailJob): { subject: string; text: string; html: st
   switch (job.template) {
     case 'otp': {
       const code = esc(otpCodeOf(job));
+      if (job.data.purpose === 'delete') {
+        return {
+          subject: `${code} is your code to delete your Super Me account`,
+          text: `Someone asked to delete your Super Me account. If that was you, enter ${code} to confirm. It expires in 10 minutes. If it wasn’t you, don’t share this code and sign out everywhere from your dashboard.`,
+          html: wrap(`<p style="margin:0 0 8px;font-size:15px">Someone asked to <b>delete your Super Me account</b>. If that was you, enter this code to confirm:</p><p style="margin:0 0 16px;font-size:32px;font-weight:700;letter-spacing:6px">${code}</p><p style="margin:0;font-size:14px;color:#55505e">It expires in 10 minutes. If it wasn’t you, don’t share this code, and use “Sign out everywhere” on your dashboard.</p>`)
+        };
+      }
       return {
         subject: `${code} is your Super Me code`,
         text: `Your Super Me verification code is ${code}. It expires in 10 minutes. Never share it with anyone.`,

@@ -3,7 +3,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import {
-  CircleCheck, Circle, Copy, Download, ExternalLink, Globe, Link as LinkIcon, Lock, LogOut, Pencil, Search, Shuffle, Trash2, CircleAlert, PartyPopper
+  CircleCheck, Circle, Copy, Download, ExternalLink, Globe, Link as LinkIcon, Lock, LogOut, Mail, Pencil, Search, Shuffle, Trash2, CircleAlert, PartyPopper
 } from 'lucide-react';
 import { completeness, firstName, MeDto, PrivacyMode, publicContent } from '@superme/shared';
 import { api, ApiError, getMe } from '@/lib/api';
@@ -29,6 +29,10 @@ export default function Dashboard() {
   const [err, setErr] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState('');
+  // Deleting needs a fresh code from the account's inbox (SM-019): null until one has been sent.
+  const [delSentTo, setDelSentTo] = useState<string | null>(null);
+  const [delCode, setDelCode] = useState('');
+  const [delBusy, setDelBusy] = useState(false);
   const [justPublished, setJustPublished] = useState(false);
 
   useEffect(() => {
@@ -56,8 +60,14 @@ export default function Dashboard() {
   const setMode = (mode: PrivacyMode) => run(() => api('/me/profile/mode', { method: 'PUT', body: { mode } }));
   const shuffle = () => run(() => api('/me/profile/cover/shuffle', { method: 'POST' }));
   const signOutAll = async () => { await api('/auth/sign-out-everywhere', { method: 'POST' }).catch(() => undefined); clearCreateFlow(); router.push('/'); router.refresh(); };
+  const sendDelCode = async () => {
+    setErr(''); setDelBusy(true);
+    try { await api('/me/delete/code', { method: 'POST' }); setDelSentTo(me.user!.email); setDelCode(''); } catch (e) { setErr((e as ApiError).message); } finally { setDelBusy(false); }
+  };
   const del = async () => {
-    try { await api('/me', { method: 'DELETE' }); localStorage.clear(); router.push('/?deleted=1'); router.refresh(); } catch (e) { setErr((e as ApiError).message); }
+    setErr(''); setDelBusy(true);
+    try { await api('/me', { method: 'DELETE', body: { code: delCode.trim() } }); localStorage.clear(); router.push('/?deleted=1'); router.refresh(); }
+    catch (e) { setErr((e as ApiError).message); setDelBusy(false); }
   };
   const modes: [PrivacyMode, typeof Lock, string, string][] = [
     ['private', Lock, 'Private', 'Only you can see it. Your link shows “not found” to everyone else.'],
@@ -94,9 +104,18 @@ export default function Dashboard() {
               <a className="btn btn-outline btn-sm" href="/api/v1/me/export" download><Download />Download my data</a>
               <button className="btn btn-outline btn-sm" onClick={signOutAll}><LogOut />Sign out everywhere</button>
             </div>
-            <div className="field mt-24"><label className="label" htmlFor="del">To delete your account, type <b>delete</b></label>
-              <div className="row wrap mt-8"><input id="del" className="input" style={{ maxWidth: 200 }} value={confirmDelete} onChange={(e) => setConfirmDelete(e.target.value)} />
-                <button className="btn btn-sm" style={{ background: 'var(--danger)', color: '#fff' }} disabled={confirmDelete.trim().toLowerCase() !== 'delete'} onClick={del}><Trash2 />Delete my account</button></div></div>
+            {delSentTo === null ? (
+              <div className="field mt-24"><label className="label" htmlFor="del">To delete your account, type <b>delete</b></label>
+                <div className="row wrap mt-8"><input id="del" className="input" style={{ maxWidth: 200 }} value={confirmDelete} onChange={(e) => setConfirmDelete(e.target.value)} />
+                  <button className="btn btn-sm btn-outline" disabled={confirmDelete.trim().toLowerCase() !== 'delete' || delBusy} onClick={sendDelCode}><Mail />Email me a code</button></div>
+                <p className="small muted mt-8">We’ll send a code to your email to confirm it’s you.</p></div>
+            ) : (
+              <div className="field mt-24"><label className="label" htmlFor="del-code">Enter the 6-digit code we sent to <b>{delSentTo}</b></label>
+                <div className="row wrap mt-8"><input id="del-code" className="input" style={{ maxWidth: 160 }} inputMode="numeric" autoComplete="one-time-code" maxLength={6} value={delCode} onChange={(e) => setDelCode(e.target.value.replace(/D/g, ''))} />
+                  <button className="btn btn-sm" style={{ background: 'var(--danger)', color: '#fff' }} disabled={delCode.length !== 6 || delBusy} onClick={del}><Trash2 />Delete my account</button>
+                  <button className="link-btn" onClick={() => { setDelSentTo(null); setConfirmDelete(''); setDelCode(''); }} disabled={delBusy}>Cancel</button></div>
+                <p className="small muted mt-8">Didn’t get it? <button className="link-btn" onClick={sendDelCode} disabled={delBusy}>Send a new code</button></p></div>
+            )}
           </div>
         </div>
         <aside className="stack">

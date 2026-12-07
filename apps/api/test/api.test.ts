@@ -46,6 +46,12 @@ class Browser {
     expect(v.status).toBe(200);
     return v.body;
   }
+  /** Deletes the signed-in account the way the dashboard does: ask for a deletion code, then send it (SM-019). */
+  async deleteAccount() {
+    const c = await this.req('POST', '/me/delete/code');
+    expect(c.status).toBe(200);
+    return this.req('DELETE', '/me', { code: c.body.devCode });
+  }
 }
 
 async function makeReady(id: string) {
@@ -283,11 +289,64 @@ describe('account', () => {
     const ex = await b.req('GET', '/me/export');
     expect(ex.body.account.email).toBe('del@example.com');
     expect(ex.body.consents.length).toBe(2);
-    expect((await b.req('DELETE', '/me')).status).toBe(200);
+    expect((await b.deleteAccount()).status).toBe(200);
     expect((await b.req('GET', `/public/profiles/${p.body.handle}`)).status).toBe(404);
     expect((await b.req('GET', '/me')).status).toBe(401);
     const rows = await db.select().from(drafts).where(eq(drafts.id, d.body.id));
     expect(rows.length).toBe(0);
+  });
+});
+
+describe('deleting an account needs a fresh email code (SM-019)', () => {
+  const alive = async (b: Browser) => (await b.req('GET', '/me')).status === 200;
+
+  it('refuses without a code, with a wrong code, and when signed out', async () => {
+    const b = new Browser('10.19.0.1');
+    await b.signIn('del-guard@example.com');
+    const none = await b.req('DELETE', '/me');
+    expect(none.status).toBe(400);
+    expect(none.body.error.code).toBe('invalid_input');
+    expect((await b.req('DELETE', '/me', { code: '123456' })).body.error.code).toBe('code_expired'); // none requested yet
+    const c = await b.req('POST', '/me/delete/code');
+    expect(c.status).toBe(200);
+    const wrong = String((Number(c.body.devCode) + 1) % 1_000_000).padStart(6, '0');
+    const w = await b.req('DELETE', '/me', { code: wrong });
+    expect(w.status).toBe(400);
+    expect(w.body.error.code).toBe('wrong_code');
+    expect(await alive(b)).toBe(true);
+    const anon = new Browser('10.19.0.2');
+    expect((await anon.req('POST', '/me/delete/code')).status).toBe(401);
+    expect((await anon.req('DELETE', '/me', { code: c.body.devCode })).status).toBe(401);
+  });
+
+  it('a sign-in code cannot delete, and a deletion code cannot sign in', async () => {
+    const b = new Browser('10.19.0.3');
+    await b.signIn('del-cross@example.com');
+    const signInCode = await b.req('POST', '/auth/otp/request', { email: 'del-cross@example.com' });
+    expect(signInCode.status).toBe(200);
+    const d = await b.req('DELETE', '/me', { code: signInCode.body.devCode });
+    expect(d.status).toBe(400);
+    expect(await alive(b)).toBe(true);
+    const del = await b.req('POST', '/me/delete/code');
+    const other = new Browser('10.19.0.4');
+    const v = await other.req('POST', '/auth/otp/verify', { email: 'del-cross@example.com', code: del.body.devCode, acceptTerms: true, ageConfirmed: true });
+    expect(v.status).toBe(400);
+    expect(other.jar.sm_session).toBeUndefined();
+    // The deletion code still works for deletion afterwards, exactly once.
+    expect((await b.req('DELETE', '/me', { code: del.body.devCode })).status).toBe(200);
+    expect(await alive(b)).toBe(false);
+  });
+
+  it('a deletion code is single use and locks after 5 wrong tries', async () => {
+    const b = new Browser('10.19.0.5');
+    await b.signIn('del-lock@example.com');
+    const c = await b.req('POST', '/me/delete/code');
+    const wrong = String((Number(c.body.devCode) + 1) % 1_000_000).padStart(6, '0');
+    for (let i = 0; i < 5; i++) await b.req('DELETE', '/me', { code: wrong });
+    const r = await b.req('DELETE', '/me', { code: c.body.devCode });
+    expect(r.status).toBe(400);
+    expect(['too_many_attempts', 'code_expired']).toContain(r.body.error.code);
+    expect(await alive(b)).toBe(true);
   });
 });
 
@@ -423,7 +482,7 @@ describe('database integrity (SM-025)', () => {
     expect(v!.source).toBe('draft');
     const fk = await db.execute(sql`update profiles set published_version_id = gen_random_uuid() where id = ${row!.id}`).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code ?? 'error');
     expect(fk).toBe('23503');
-    expect((await b.req('DELETE', '/me')).status).toBe(200); // versions still go with their profile
+    expect((await b.deleteAccount()).status).toBe(200); // versions still go with their profile
   });
 
   it('an expired draft cannot be published', async () => {

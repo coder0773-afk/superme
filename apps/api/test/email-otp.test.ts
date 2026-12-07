@@ -72,6 +72,20 @@ describe('OTP email job (SM-006)', () => {
     }
   });
 
+  it('a deletion code is sealed too, and its email says it deletes the account (SM-019)', async () => {
+    const add = vi.fn(async (_n: string, _d: EmailJob) => undefined);
+    const otp = new OtpService(redis, { email: { add } } as never, new RateLimitService(redis));
+    const { devCode } = await otp.send('delete-mail@example.com', null, 'delete');
+    const data = add.mock.calls[0]![1];
+    expect(data.template).toBe('otp'); // a worker on the previous release can still send it
+    expect(data.data).toEqual({ sealedCode: expect.any(String), purpose: 'delete' });
+    expect(JSON.stringify(data)).not.toContain(devCode!);
+    const m = render(data);
+    expect(m.subject).toMatch(/delete your Super Me account/);
+    expect(m.text).toContain(devCode!);
+    expect(render({ ...data, data: { sealedCode: data.data.sealedCode! } }).subject).toBe(`${devCode} is your Super Me code`);
+  });
+
   it('jobs queued by the previous version (plain code) still send during a rollout', () => {
     expect(otpCodeOf({ to: 'x@example.com', template: 'otp', data: { code: '123456' } })).toBe('123456');
   });

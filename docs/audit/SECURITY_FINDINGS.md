@@ -433,7 +433,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-019 — Session lifetime and cookie prefix
 
-- **Status:** Confirmed, and by test on the unfixed code: a 91-day-old but active session was accepted, and renewal ran past 90 days. **Remediation: Fixed — Pending Verification**: a 90-day absolute lifetime, and the `__Host-sm_session` cookie with in-place migration from `sm_session`. Re-authentication for export and delete is a product decision and still open. See the fix log in `REMEDIATION_TRACKER.md`.
+- **Status:** Confirmed, and by test on the unfixed code: a 91-day-old but active session was accepted, and renewal ran past 90 days. **Remediation: Fixed — Pending Verification**: a 90-day absolute lifetime, and the `__Host-sm_session` cookie with in-place migration from `sm_session`. Re-authentication (owner decision 2026-12-07): account deletion needs a fresh code emailed to the account; export stays one click. Verified locally (API 104/104, Playwright 6/6). See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `session.service.ts:316-318` extends `expiresAt` by 30 days on activity (touched at most hourly), with no absolute maximum.
   - The cookie is `sm_session` (`cookies.ts:4`), with no `__Host-` prefix. Its attributes are otherwise correct: `HttpOnly`, `SameSite=Lax`, `Secure` in production, `Path=/`, no `Domain`.

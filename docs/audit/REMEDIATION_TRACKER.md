@@ -65,7 +65,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-014 | Med | Fixed — Pending Verification (queue stats verified locally; alarms validated, not applied; owners to assign in docs/ops/ALERTS.md; staging check AWS #33; see fix log) | Metric filters and alarms: job failures, revalidate failures, queue age, AI fallback, SES bounces, WAF blocks; runbook with owners | Forced failure in staging raises an alarm | SM-031 | Yes |
 | SM-015 | Med | Fixed — Pending Verification (allowlist verified locally; `/health` stays reachable until SM-012; see fix log) | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |
 | SM-018 | Low | Verified Fixed (locally; staging: real widget hostname and action, AWS #27; see fix log) | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
-| SM-019 | Low | Fixed — Pending Verification (absolute lifetime and `__Host-` cookie verified locally; re-authentication for export and delete awaits a product decision; see fix log) | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
+| SM-019 | Low | Fixed — Pending Verification (all parts verified locally; cookie swap needs staging, AWS checklist #29) | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
 | SM-021 | Low | Open | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
 | SM-022 | Low | Accepted Risk (owner decision 2026-12-07: keep CLAUDE.md §6.1; see fix log) | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
 | SM-023 | Low | Fixed — Pending Verification (route check verified locally; WAF rule validated, not applied; staging check AWS #35; see fix log) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
@@ -1001,3 +1001,20 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - Terraform 1.17.3 on a scratchpad copy: `validate` → valid; `fmt -check -recursive` → clean. Both workflows parse as YAML (`yaml@2` in the scratchpad); no `uses:` line is left without a 40-character SHA.
 - **Not verified here:** Trivy itself was not run (no ARM64 runner and no registry here); the first deploy shows whether today's base image passes the gate. The Trivy checksum comes from the same release page as the binary; verifying its cosign signature would be stronger. IAM behaviour needs staging (AWS checklist #36).
 - **Remaining:** keep the pins current (Dependabot for `github-actions` can raise SHA updates); refresh the CA bundle when AWS announces a new root.
+
+### SM-019 (part 2) — Re-authentication before account deletion (2026-12-07) — Verified locally
+
+- **Owner decision:** a fresh email code for deletion only; export stays one click.
+- **Root cause:** `DELETE /api/v1/me` acted on the session cookie alone, so anyone holding a stolen or left-open session could erase the account irreversibly.
+- **Change:**
+  - `apps/api/src/auth/otp.service.ts`: an `OtpPurpose` (`sign-in` | `delete`). Deletion codes live under `otpdel:<email>` and are hashed as `delete:<email>:<code>`, so a sign-in code cannot delete and a deletion code cannot sign in. Sign-in keys and hashes are unchanged (codes issued before the deploy keep working). Same atomic check, 5 wrong tries, single use, 10-minute expiry, 30-second resend wait and per-email hourly send limit (shared with sign-in codes).
+  - `apps/api/src/profiles/profiles.controller.ts`: new `POST /api/v1/me/delete/code` (signed in; sends to the account's own address, never to a client-supplied one). `DELETE /api/v1/me` now requires `{ "code": "<6 digits>" }`; without it 400 `invalid_input`, wrong code 400 `wrong_code`. **API contract change**: a client calling `DELETE /me` without a body now gets 400. The only client is the dashboard, changed in the same commit.
+  - `apps/api/src/jobs/email.ts`: an OTP job with `purpose: 'delete'` gets its own subject and text ("…code to delete your Super Me account", plus what to do if it wasn't you). The job keeps template `otp`, so a worker still on the previous release sends it as an ordinary code email during a rollout.
+  - `apps/web/app/dashboard/page.tsx`: type "delete" → "Email me a code" → enter the code → "Delete my account" (disabled until 6 digits), with Cancel and "Send a new code".
+  - `AuthModule` exports `OtpService`.
+- **Tests:**
+  - `apps/api/test/api.test.ts`: 3 new tests (no code / no code requested / wrong code / signed out; sign-in code cannot delete and deletion code cannot sign in, then the deletion code works once; lockout after 5 wrong tries). The 2 existing deletion tests and `purge-outbox.test.ts` delete through the new flow. With the original controller (temporary `git show HEAD:` copy, then restored) the 3 new tests **fail**.
+  - `apps/api/test/email-otp.test.ts`: the deletion code is sealed, never in the job in plain text, and its email names deletion; a normal code's subject is unchanged.
+  - `apps/web/e2e/flow.spec.ts`: the main flow ends by deleting the account: a wrong code shows "That code isn’t right", the right one deletes, and the profile URL returns 404.
+- **Commands run and results:** API `tsc --noEmit` clean; `vitest run` **104/104** (11 files). Web `tsc --noEmit` clean; `next build`; Playwright against the rebuilt local stack **6/6** (desktop and mobile).
+- **Remaining:** none locally.

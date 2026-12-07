@@ -79,7 +79,8 @@ describe('purge outbox: recording (SM-002)', () => {
     expect(await rowsFor(handle)).toHaveLength(4);
     const mode = (await rowsFor(handle)).filter((r) => r.sitemap);
     expect(mode.length).toBeGreaterThanOrEqual(2); // publish and mode change also refresh the sitemap
-    expect((await b.req('DELETE', '/me')).status).toBe(200);
+    const code = (await b.req('POST', '/me/delete/code')).body.devCode; // SM-019
+    expect((await b.req('DELETE', '/me', { code })).status).toBe(200);
     expect(await rowsFor(handle)).toHaveLength(5);
   });
 
