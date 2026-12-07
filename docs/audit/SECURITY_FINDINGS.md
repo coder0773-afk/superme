@@ -614,6 +614,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
   - Database backups are kept 14 days and ElastiCache snapshots 3 days. The 30-day backup-erasure statement in the deletion email is consistent with this.
   - CloudWatch logs keep IPs and URLs for 30 days.
 - **Action:** Legal decision on retention periods and basis, processor disclosure and export scope. Then implement retention jobs.
+- **Done without a legal decision (2026-12-07, verified locally):** the export includes the account's own audit entries; the `account-deleted` email is sent; Redis keys holding the address are removed on deletion. See the fix log in `REMEDIATION_TRACKER.md`. Retention of `consents` and `audit_log` after deletion, and the processor disclosure, remain open for legal review.
 
 ---
 

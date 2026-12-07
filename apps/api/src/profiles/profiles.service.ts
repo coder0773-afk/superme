@@ -1,15 +1,17 @@
 import { HttpStatus, Inject, Injectable } from '@nestjs/common';
 import {
-  and, consents, Db, desc, drafts, eq, gt, handles, profiles, profileVersions, sessions, sql, users
+  and, auditLog, consents, Db, desc, drafts, eq, gt, handles, or, profiles, profileVersions, sessions, sql, users
 } from '@superme/db';
+import type { Redis } from 'ioredis';
 import {
   autoHandle, defaultVisibility, MeDto, PrivacyMode, ProfileContent, PublicProfileDto, PublicProfileMetaDto, publicContent, Visibility
 } from '@superme/shared';
-import { sha256 } from '../common/crypto.js';
+import { hmac, sha256 } from '../common/crypto.js';
+import { otpKeys } from '../config.js';
 import { apiError, notFound } from '../common/errors.js';
 import { AuditService } from '../infra/audit.service.js';
 import type { Queues } from '../infra/queues.js';
-import { DB, QUEUES } from '../infra/tokens.js';
+import { DB, QUEUES, REDIS } from '../infra/tokens.js';
 import { recordPurge } from '../jobs/purge.js';
 
 type ProfileRow = typeof profiles.$inferSelect;
@@ -31,7 +33,12 @@ function changedFields(before: ProfileRow, content: ProfileContent, visibility: 
 
 @Injectable()
 export class ProfilesService {
-  constructor(@Inject(DB) private readonly db: Db, @Inject(QUEUES) private readonly queues: Queues, private readonly audit: AuditService) {}
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    @Inject(QUEUES) private readonly queues: Queues,
+    private readonly audit: AuditService,
+    @Inject(REDIS) private readonly redis: Redis
+  ) {}
 
   private dto(p: ProfileRow): NonNullable<MeDto['profile']> {
     return {
@@ -234,12 +241,19 @@ export class ProfilesService {
     const s = await this.db.select({ createdAt: sessions.createdAt, lastSeenAt: sessions.lastSeenAt, userAgent: sessions.userAgent }).from(sessions)
       .where(and(eq(sessions.userId, userId), gt(sessions.expiresAt, new Date())));
     const d = await this.db.select({ id: drafts.id, story: drafts.story, createdAt: drafts.createdAt }).from(drafts).where(eq(drafts.userId, userId));
-    return { exportedAt: new Date().toISOString(), account: { email: u?.email, createdAt: u?.createdAt }, profile: p ?? null, versions, drafts: d, consents: c, activeSessions: s };
+    // The account's own audit trail (SM-033): actions it took, and sign-in lockouts on its address (recorded under a
+    // keyed hash of the address, otp.service.ts). Newest first, at most 1,000 rows.
+    const lockoutSubject = u?.email ? `email:${hmac(otpKeys()[0]!, `audit:${u.email}`).slice(0, 24)}` : null;
+    const activity = await this.db.select({ action: auditLog.action, at: auditLog.createdAt, ip: auditLog.ip, meta: auditLog.meta }).from(auditLog)
+      .where(lockoutSubject ? or(eq(auditLog.actorUserId, userId), eq(auditLog.subject, lockoutSubject)) : eq(auditLog.actorUserId, userId))
+      .orderBy(desc(auditLog.createdAt)).limit(1000);
+    return { exportedAt: new Date().toISOString(), account: { email: u?.email, createdAt: u?.createdAt }, profile: p ?? null, versions, drafts: d, consents: c, activeSessions: s, activity };
   }
 
   /** Erase now: the profile leaves the CDN immediately; the user row is anonymised. */
   async deleteAccount(userId: string, ip: string | null) {
     const p = await this.mine(userId);
+    const email = (await this.db.select({ email: users.email }).from(users).where(eq(users.id, userId)).limit(1))[0]?.email;
     await this.db.transaction(async (tx) => {
       await tx.delete(profiles).where(eq(profiles.userId, userId));
       await tx.delete(drafts).where(eq(drafts.userId, userId));
@@ -249,5 +263,20 @@ export class ProfilesService {
       await this.audit.recordIn(tx, 'user.delete', { actor: userId, ip });
     });
     if (p) await this.nudgePurge();
+    if (email) await this.afterDelete(email);
+  }
+
+  /**
+   * After the deletion has committed (SM-033): confirm it by email, and drop the Redis keys that hold the address
+   * (pending codes and send counters; they would otherwise expire within an hour). Neither may undo or fail the
+   * deletion, so errors are logged, not thrown.
+   */
+  private async afterDelete(email: string) {
+    try {
+      await this.queues.email.add('account-deleted', { to: email, template: 'account-deleted', data: {} });
+    } catch (e) { console.error('account-deleted email not queued:', (e as Error).message); }
+    try {
+      await this.redis.del(`otp:${email}`, `otpdel:${email}`, `rl:otp:email:${email}`);
+    } catch (e) { console.error('redis keys for a deleted account not removed:', (e as Error).message); }
   }
 }

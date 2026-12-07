@@ -54,7 +54,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-025 | Low | Verified Fixed (locally; migration 0002 to run on staging first; see fix log) | Forward migration: FK on `published_version_id`, trigger blocking version `UPDATE`; conflict-safe handle and profile inserts | Concurrent publish gives 200 or 409, never 500; version `UPDATE` raises | P-3 | No |
 | SM-026 | Low | Verified Fixed (locally; owner chose 30 days for owned drafts, 2026-12-07; see fix log) | Extend expiry on claim; batched cleanup; stuck-draft sweeper; refine `jobId` | Stuck draft is recovered; duplicate job ignored | — | No |
 | SM-030 | Low | Verified Fixed (locally, Playwright; "discard draft" button not added; see fix log) | Clear the create-flow `localStorage` on sign-out | e2e: key removed | — | No |
-| SM-033 | Info | Open — Legal review | Retention policy for consents and audit, processor disclosure, export scope, send the deletion email | Per legal decision | Legal | No |
+| SM-033 | Info | Partly fixed (technical items verified locally); retention, processor disclosure and export scope await legal review | Retention policy for consents and audit, processor disclosure, export scope, send the deletion email | Per legal decision | Legal | No |
 
 ### Phase E — Reliability and architecture
 
@@ -1082,3 +1082,13 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - Terraform 1.17.3: `fmt -check -recursive` clean; `validate` on a scratchpad copy valid; Trivy config gate exit 0. All three workflows parse as YAML; every `uses:` is pinned to a SHA (`actions/download-artifact` was added and then removed again).
 - **Not verified here (needs AWS and GitHub):** whether the deploy role's read list covers everything `terraform plan` refreshes (a missing permission shows as an `AccessDenied` in the first staging deploy); the environments' reviewers and branch rules; the OIDC trust; a deploy, a refused infrastructure change, an Infra apply and a rollback on staging (AWS checklist #11, #12, #13, #39).
 - **Remaining:** the `AdministratorAccess` infra role is broad by necessity; narrowing it to the services in this configuration is possible once the first applies show which actions are used (CloudTrail).
+
+### SM-033 (technical part) — Export, deletion email, Redis cleanup (2026-12-07) — Verified locally
+
+- **Scope:** only the three observations that need no legal decision. Retention periods for `consents` and `audit_log` (and the IP and user agent in them), the Anthropic processor disclosure and the final export scope still need qualified legal review; nothing here claims compliance.
+- **Change (`apps/api/src/profiles/profiles.service.ts`):**
+  - Export: new `activity` list, the account's own audit entries (`actor_user_id` = the account) and sign-in lockouts on its address (matched through the same keyed hash `otp.service.ts` records), newest first, at most 1,000. Fields: action, time, IP, meta.
+  - Deletion: after the transaction commits, the `account-deleted` email (template existed, never sent) is queued to the address the account had, and the Redis keys holding the address (`otp:`, `otpdel:`, `rl:otp:email:`) are deleted. Failures there are logged and never undo or fail the deletion; the keys would expire within an hour anyway.
+- **Test:** `apps/api/test/api.test.ts` "exports and deletes" now checks the `activity` list, that a pending code and send counter exist before deletion and are gone after it, and that an `account-deleted` job for the address is queued. With the original service (temporary `git show HEAD:` copy, then restored) it **fails**.
+- **Commands run and results:** API `tsc --noEmit` clean; `vitest run` **111/111** (12 files).
+- **Performance note:** the export's audit query filters on `actor_user_id` and `subject`, which have no index (only `(action, created_at)`). Exports are rare and bounded to 1,000 rows, so this is acceptable until `audit_log` is large; then add an index on `actor_user_id` in a new migration, measured with `EXPLAIN (ANALYZE, BUFFERS)` first (PERFORMANCE_REPORT).

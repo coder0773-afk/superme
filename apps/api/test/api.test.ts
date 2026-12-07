@@ -289,7 +289,19 @@ describe('account', () => {
     const ex = await b.req('GET', '/me/export');
     expect(ex.body.account.email).toBe('del@example.com');
     expect(ex.body.consents.length).toBe(2);
+    // SM-033: the export includes the account's own audit trail (this export, the publish, the sign-in).
+    expect(ex.body.activity.map((a: { action: string }) => a.action)).toEqual(expect.arrayContaining(['user.export']));
+    expect(ex.body.activity.length).toBeGreaterThanOrEqual(2);
+    // A pending sign-in code and send counter for the address, which deletion must clear (SM-033).
+    expect((await b.req('POST', '/auth/otp/request', { email: 'del@example.com' })).status).toBe(200);
+    const redis = new Redis(process.env.REDIS_URL!);
+    const queues = app.get(QUEUES) as import('../src/infra/queues.js').Queues;
+    expect(await redis.exists('otp:del@example.com', 'rl:otp:email:del@example.com')).toBe(2);
     expect((await b.deleteAccount()).status).toBe(200);
+    expect(await redis.exists('otp:del@example.com', 'otpdel:del@example.com', 'rl:otp:email:del@example.com')).toBe(0);
+    const mails = await queues.email.getJobs(['waiting', 'prioritized', 'delayed', 'active', 'completed']);
+    expect(mails.some((j) => j.data.template === 'account-deleted' && j.data.to === 'del@example.com')).toBe(true);
+    await redis.quit();
     expect((await b.req('GET', `/public/profiles/${p.body.handle}`)).status).toBe(404);
     expect((await b.req('GET', '/me')).status).toBe(401);
     const rows = await db.select().from(drafts).where(eq(drafts.id, d.body.id));
