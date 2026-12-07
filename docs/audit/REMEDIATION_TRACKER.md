@@ -60,7 +60,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
-| SM-012 | Med | Open — Approval (Terraform) | Web-only `/healthz`; point the ALB at it; health-check grace period | API down, and the web health check and cached profiles still serve | — | Yes |
+| SM-012 | Med | Fixed — Pending Verification (route and test verified locally; Terraform validated, not applied; staging check AWS #31; see fix log) | Web-only `/healthz`; point the ALB at it; health-check grace period | API down, and the web health check and cached profiles still serve | — | Yes |
 | SM-013 | Med | Open — Approval (Terraform) | ECS `healthCheck` for the API; worker heartbeat plus `healthCheck` | Heartbeat fails when Redis is closed | — | Yes |
 | SM-014 | Med | Open — Approval (Terraform) | Metric filters and alarms: job failures, revalidate failures, queue age, AI fallback, SES bounces, WAF blocks; runbook with owners | Forced failure in staging raises an alarm | SM-031 | Yes |
 | SM-015 | Med | Fixed — Pending Verification (allowlist verified locally; `/health` stays reachable until SM-012; see fix log) | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |

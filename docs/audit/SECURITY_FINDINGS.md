@@ -319,7 +319,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-012 — ALB health check of the web tier depends on API, database and Redis
 
 - **Severity:** Medium. Reliability, with cascading failure.
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Fixed — Pending Verification.** The ALB now checks a web-only `/api/healthz`, with a 60-second grace period for new web tasks. Verified locally; the Terraform change is validated but not applied. See the fix log in `REMEDIATION_TRACKER.md` and AWS checklist #31.
 - **Evidence:** `edge.tf:57`: the web target group's `health_check.path = "/api/v1/health"`. Next.js rewrites that to the API readiness probe (`health.controller.ts:17-23`), which runs `select 1` and `PING`.
 - **Scenario:** An RDS failover (about 60 to 120 seconds) or a Redis blip happens. Every web target fails its health check, and ECS replaces all web tasks. Cached public profiles, which need no database, go down with it, and each replacement cold-starts with an empty ISR cache.
 - **Impact:** A data-tier hiccup becomes a full site outage.
