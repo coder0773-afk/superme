@@ -2,6 +2,24 @@ import { expect, test } from '@playwright/test';
 
 const uniq = () => Math.random().toString(36).slice(2, 8);
 
+// Every page in these flows must run without a CSP violation (SM-008): a violation means the policy broke something.
+const cspViolations: string[] = [];
+test.beforeEach(({ page }) => {
+  cspViolations.length = 0;
+  page.on('console', (m) => { if (/Content Security Policy/i.test(m.text())) cspViolations.push(m.text()); });
+});
+test.afterEach(() => { expect(cspViolations).toEqual([]); });
+
+test('injected HTML cannot run an inline event handler (SM-008)', async ({ page }) => {
+  await page.goto('/privacy');
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<img src="data:," onerror="window.__xss = 1"><a id="x" onclick="window.__xss = 2">x</a>'));
+  await page.locator('#x').click();
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
+  expect(cspViolations.length).toBeGreaterThan(0); // the browser reported the blocked handlers
+  cspViolations.length = 0;
+});
+
 test('home → story → draft → verify → publish → public profile → privacy → edit → sign out/in', async ({ page, isMobile }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));

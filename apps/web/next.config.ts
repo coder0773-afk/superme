@@ -7,6 +7,9 @@ const API = process.env.API_INTERNAL_URL ?? 'http://localhost:4000';
 const csp = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
+  // No inline event handlers (onerror=, onclick=…): the usual payload of injected HTML. React never renders them, so
+  // this holds on cached pages without nonces (SM-008).
+  "script-src-attr 'none'",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",

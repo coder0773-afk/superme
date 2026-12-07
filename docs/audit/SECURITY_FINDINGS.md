@@ -248,7 +248,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-008 — Editor and draft-update input skip URL, email and phone validation
 
 - **Severity:** Medium.
-- **Status:** The validation gap is Confirmed, and by test on the unfixed code: `PUT /drafts/:id` accepted a `javascript:` link (200), and a client-set photo reached the public profile. Script execution is Potential. **Remediation: Fixed — Pending Verification**: one shared validator for links, email and phone; client `photo` ignored; the public view drops unsafe stored values. The CSP part is still open. See the fix log in `REMEDIATION_TRACKER.md`.
+- **Status:** The validation gap is Confirmed, and by test on the unfixed code: `PUT /drafts/:id` accepted a `javascript:` link (200), and a client-set photo reached the public profile. Script execution is Potential. **Remediation: Fixed — Pending Verification**: one shared validator for links, email and phone; client `photo` ignored; the public view drops unsafe stored values. CSP: `script-src-attr 'none'` added and verified in the browser; `'unsafe-inline'` for script elements stays because nonces would end caching of public profiles (documented limit). See the fix log in `REMEDIATION_TRACKER.md`.
 - **Component:** `packages/shared/src/schema.ts:9-14,37,39`, `profiles.service.ts:79`, `drafts.service.ts:279-284`, `apps/web/components/ProfileView.tsx:61,68,82`, `Avatar.tsx:7`, `next.config.ts` (CSP).
 - **Evidence:**
   - `sanitizeDraft` checks URLs (`isUrl`: http or https only), emails and phones, but **only for AI and rule-based output**.
