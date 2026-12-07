@@ -36,7 +36,7 @@ Terraform in `terraform/` creates one environment per workspace (`staging`, `pro
 6. Ask AWS to move SES out of the sandbox for your account in ap-south-1, or OTP emails only reach verified addresses.
 7. Seed the example profile once by running the `migrate` task with the command `node dist/scripts/seed.js`.
 
-After that, every push to `main` deploys the application to staging: build and scan images → task definitions → migrations → roll out → smoke test. Run the Deploy workflow by hand from `main` with `environment=production` to promote. A commit that changes infrastructure is refused by Deploy until it has been applied with the Infra workflow (reviewed plan). Rollback and both workflows: `docs/ops/ROLLBACK.md`.
+After that, run the Deploy workflow by hand (Actions → Deploy → Run workflow) to release to staging: build and scan images → task definitions → migrations → roll out → smoke test. Pushes to `main` do not deploy. Once staging is stable you may restore automatic staging deploys by adding `push: { branches: [main] }` to the workflow's `on:`. Run it from `main` with `environment=production` to promote. A commit that changes infrastructure is refused by Deploy until it has been applied with the Infra workflow (reviewed plan). Rollback and both workflows: `docs/ops/ROLLBACK.md`.
 
 ## Notes
 

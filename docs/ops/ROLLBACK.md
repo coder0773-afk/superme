@@ -6,13 +6,13 @@ Who reads this: whoever releases Super Me or is on call. Rehearse every section 
 
 | Workflow | Runs | Can change | Approval |
 |---|---|---|---|
-| **Deploy** (`.github/workflows/deploy.yml`) | Every push to `main` → staging. By hand from `main` → production | Container images, ECS task definitions, ECS services (new image), the migration task | Production: reviewer on the `production` GitHub environment |
+| **Deploy** (`.github/workflows/deploy.yml`) | By hand only: staging (default) or, from `main`, production. Pushes to `main` do not deploy | Container images, ECS task definitions, ECS services (new image), the migration task | Production: reviewer on the `production` GitHub environment |
 | **Infra** (`.github/workflows/infra.yml`) | By hand from `main`, per environment | Everything in `infra/terraform` | Reviewer on the `<env>-infra` GitHub environment, after reading the plan in the run summary |
 
 The Deploy workflow plans before it applies and runs `infra/scripts/check-plan.mjs` on the plan. If a commit changes anything beyond task definitions and services (IAM, security groups, WAF, data stores…), the deploy **stops before applying anything** and says so. Then:
 
 1. Run **Infra** for staging. Read the plan in the plan job's summary; approve the `staging-infra` environment. The apply job re-plans and applies only if the digest matches what you read.
-2. Re-run the failed **Deploy** (or push again).
+2. Re-run the failed **Deploy**.
 3. Repeat for production once staging is healthy.
 
 ## Rolling back the application
@@ -23,7 +23,7 @@ Use this when a release misbehaves and the previous release was fine.
 2. Actions → **Deploy** → *Run workflow* from `main`, with `environment` = the environment and `image_tag` = that full 40-character SHA.
 3. The run checks the images exist, skips build, scan and migrations, registers task definitions with the old image, rolls the services out and runs the smoke test (`infra/scripts/smoke.sh`).
 4. Watch `aws ecs wait services-stable` finish and the alarms in `docs/ops/ALERTS.md` clear.
-5. Leave `main` as it is until the fix lands; the next push to `main` deploys again. For production, the next deploy is by hand, so nothing undoes the rollback by surprise. For staging, revert or fix on `main` promptly.
+5. Leave `main` as it is until the fix lands. Deploys are started by hand, so nothing undoes the rollback by surprise; deploy again once the fix is on `main`. (If the push trigger is ever restored for staging, the next push to `main` would deploy again: revert or fix promptly.)
 
 ECS also rolls a service back by itself when new tasks fail to become healthy (deployment circuit breaker, `ecs.tf`). In that case the Deploy run fails at `services-stable` or the smoke test, the old tasks keep serving, and Terraform's state still names the new task definition. Run a rollback as above to bring state and services back in line.
 

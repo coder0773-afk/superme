@@ -1,12 +1,12 @@
 name: Deploy
-# Application releases only (SM-017). main → staging automatically. Production: run by hand from main with
+# Application releases only (SM-017). Run by hand only (Actions → Deploy → Run workflow): staging by default.
+# There is no push trigger: until staging exists every run fails at AWS sign-in. To deploy staging on every push to
+# main again, add `push: { branches: [main] }` under `on:` (docs/ops/ROLLBACK.md). Production: run by hand from main with
 # environment=production; the "production" GitHub environment requires a reviewer and allows only main.
 # A commit that also changes infrastructure is refused here: apply it first with the Infra workflow (reviewed plan).
 # Rollback: run by hand with image_tag = the commit SHA of an earlier release; nothing is rebuilt and no migration
 # runs (docs/ops/ROLLBACK.md).
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       environment:

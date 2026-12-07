@@ -1131,3 +1131,10 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Still unverified:**
   - The Trivy image scan runs only in the Deploy workflow, after the images are built. It will first run on the first staging deploy (AWS_DEPLOYMENT_VERIFICATION).
   - Branch protection for `main` with `secrets`, `audit`, `infra` and `test` as required checks. This is a GitHub setting for the owner; the parts 1 and 2 notes ask for it too.
+
+### SM-017 follow-up — Deploy runs by hand only (2026-12-08, owner request)
+
+- **Why:** with no AWS account yet, the Deploy workflow ran on every push to `main` and failed at `configure-aws-credentials` each time (runs 47896814119, 47898662758).
+- **Change:** `.github/workflows/deploy.yml` no longer has a `push` trigger; only `workflow_dispatch` remains (staging by default; production from `main` behind the `production` environment's reviewer; rollback by `image_tag`). Guard, plan check, image scan and smoke test are unchanged. `docs/ops/ROLLBACK.md` and `infra/README.md` updated.
+- **Impact:** staging no longer follows `main` automatically; someone starts each release. Production was already by hand, so its controls are unchanged. To restore automatic staging deploys once staging exists, add `push: { branches: [main] }` under `on:`.
+- **Verification:** the workflow parses as YAML; after the push, the Actions API should list a CI run and no Deploy run for the commit.
