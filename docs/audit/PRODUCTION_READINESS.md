@@ -12,7 +12,7 @@ The code, tests, CI and Terraform are in the state the audit asked for. What sta
 |---|---|---|
 | No unresolved Critical findings | ⚠ Fixed, staging check left | SM-001: privacy gate in the web tier, two-task regression tests pass. CloudFront behaviour: AWS checklist #1 |
 | No unresolved High findings without an accepted risk | ⚠ Fixed, staging checks left | SM-003 and SM-043 verified locally; SM-002, SM-004, SM-005 need staging (#2, #4, #24–#26) |
-| No confirmed cross-account access | ✅ Locally (none found) | Another user's draft can be neither read nor published (404); profile and account routes take no owner id from the client (always the signed-in account); expired drafts cannot be claimed; cross-site writes refused. **Gap:** no test of two accounts claiming one anonymous draft at the same moment (the claim is a single conditional update, so only one can match; add the test) |
+| No confirmed cross-account access | ✅ Locally (none found) | Another user's draft can be neither read nor published (404); profile and account routes take no owner id from the client (always the signed-in account); expired drafts cannot be claimed; two accounts signing in at the same moment with one anonymous cookie: exactly one gets the draft, the other gets 404; cross-site writes refused |
 | No private profile exposure (API, Next.js, ISR, CloudFront) | ⚠ Locally ✅, CloudFront unverified | Privacy-cache suite (web), purge outbox; #1–#3, #17, #26 |
 | OTP and session controls pass abuse and concurrency tests | ✅ Locally | Atomic single-use codes, lockout, resend, concurrent verify, absolute session lifetime, `__Host-` cookie, deletion re-authentication, OTP key rotation |
 | AI output validated and sanitised on every path, including fallback | ✅ Locally; one real-model call left | Strict tool schema, Zod, sanitiser on model and offline paths; #30 |
@@ -24,7 +24,7 @@ The code, tests, CI and Terraform are in the state the audit asked for. What sta
 | No unbounded OTP or AI abuse paths | ⚠ Locally ✅; WAF thresholds unmeasured | App limits, Turnstile fail-closed, AI daily budget; WAF starts in Count mode on staging (#34) |
 | No plaintext authentication secrets | ✅ | HMAC-only codes, sealed codes in jobs, hashed session and draft tokens, dedicated OTP key |
 | Deployment and rollback documented | ✅ Documented; ❌ not rehearsed | `docs/ops/ROLLBACK.md`, reviewed Infra workflow, app-only Deploy; rehearsal #13, #39 |
-| All critical regression tests pass | ✅ 2026-12-07 | API 112/112 (12 files), web 38/38 (8 files), shared 15/15, Playwright 10/10 (desktop and mobile), deploy-safety scripts 5/5 |
+| All critical regression tests pass | ✅ 2026-12-07 | API 113/113 (12 files), web 38/38 (8 files), shared 15/15, Playwright 10/10 (desktop and mobile), deploy-safety scripts 5/5 |
 | Remaining risks and live-AWS gaps documented | ✅ | `AWS_DEPLOYMENT_VERIFICATION.md` (39 checks), this file |
 
 ## What must happen before launch

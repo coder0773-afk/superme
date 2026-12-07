@@ -706,6 +706,28 @@ describe('draft lifecycle (SM-026)', () => {
     near(await expiryOf(own.body.id), 30);
   });
 
+  it('two accounts signing in at the same moment with the same anonymous cookie: exactly one gets the draft', async () => {
+    const a = new Browser('192.0.2.161');
+    const d = await a.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    const b = new Browser('192.0.2.162');
+    b.jar.sm_anon = a.jar.sm_anon!; // the same browser cookie, e.g. copied off a shared device
+    const codes = await Promise.all([
+      a.req('POST', '/auth/otp/request', { email: 'claim-race-a@example.com' }),
+      b.req('POST', '/auth/otp/request', { email: 'claim-race-b@example.com' })
+    ]);
+    const vs = await Promise.all([
+      a.req('POST', '/auth/otp/verify', { email: 'claim-race-a@example.com', code: codes[0].body.devCode, acceptTerms: true, ageConfirmed: true }),
+      b.req('POST', '/auth/otp/verify', { email: 'claim-race-b@example.com', code: codes[1].body.devCode, acceptTerms: true, ageConfirmed: true })
+    ]);
+    expect(vs.map((v) => v.status)).toEqual([200, 200]);
+    const row = (await db.select().from(drafts).where(eq(drafts.id, d.body.id)))[0]!;
+    const owners = await db.select({ id: users.id }).from(users).where(sql`${users.email} in ('claim-race-a@example.com', 'claim-race-b@example.com')`);
+    expect(owners.map((o) => o.id)).toContain(row.userId);
+    const seen = await Promise.all([a.req('GET', `/drafts/${d.body.id}`), b.req('GET', `/drafts/${d.body.id}`)]);
+    expect(seen.map((s) => s.status).sort()).toEqual([200, 404]); // the other account cannot open it
+  });
+
   it('an expired anonymous draft cannot be claimed', async () => {
     const b = new Browser('192.0.2.152');
     const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
