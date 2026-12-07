@@ -330,7 +330,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-013 — No ECS health checks for the API and worker
 
 - **Severity:** Medium.
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Fixed — Pending Verification.** The API task has an ECS liveness check; the worker writes a heartbeat while Redis answers and its consumers run, and an ECS check fails when it is stale. Verified locally; the Terraform change is validated but not applied. See the fix log in `REMEDIATION_TRACKER.md` and AWS checklist #32.
 - **Evidence:**
   - `ecs.tf:77-83,98-103`: the container definitions have no `healthCheck`.
   - ECS **ignores** the Dockerfile `HEALTHCHECK`.

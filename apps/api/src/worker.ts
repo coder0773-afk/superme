@@ -8,6 +8,7 @@ import { AiGateway } from './ai/ai-gateway.js';
 import { RedisAiBudget } from './ai/ai-budget.js';
 import { runDraft as runDraftJob, sweepStuckDrafts } from './jobs/drafts.js';
 import { deleteExpired } from './jobs/maintenance.js';
+import { startHeartbeat } from './jobs/heartbeat.js';
 import { drainPurgeOutbox, type Purge } from './jobs/purge.js';
 import { sendEmail } from './jobs/email.js';
 import { QUEUE, createQueues, DraftJob, EmailJob, RevalidateJob } from './infra/queues.js';
@@ -77,8 +78,12 @@ await queues.maintenance.upsertJobScheduler('draft-sweep', { every: 5 * 60_000 }
 // Safety net for the purge outbox (SM-002): drains even when the API's post-commit nudge was lost.
 await queues.revalidate.upsertJobScheduler('purge-drain', { every: 15_000 }, { name: 'drain', data: {}, opts: { removeOnComplete: true, removeOnFail: 100 } });
 
+// Liveness for ECS (SM-013): only while Redis answers and every consumer is running.
+const heartbeat = startHeartbeat(async () => (await connection.ping()) === 'PONG' && workers.every((w) => w.isRunning()));
+
 const shutdown = async () => {
   console.log('worker shutting down');
+  heartbeat.stop();
   await Promise.allSettled(workers.map((w) => w.close()));
   await Promise.allSettled(Object.values(queues).map((q) => q.close()));
   await pool.end();

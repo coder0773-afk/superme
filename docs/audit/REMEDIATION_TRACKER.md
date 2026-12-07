@@ -61,7 +61,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
 | SM-012 | Med | Fixed — Pending Verification (route and test verified locally; Terraform validated, not applied; staging check AWS #31; see fix log) | Web-only `/healthz`; point the ALB at it; health-check grace period | API down, and the web health check and cached profiles still serve | — | Yes |
-| SM-013 | Med | Open — Approval (Terraform) | ECS `healthCheck` for the API; worker heartbeat plus `healthCheck` | Heartbeat fails when Redis is closed | — | Yes |
+| SM-013 | Med | Fixed — Pending Verification (heartbeat and check script verified locally; Terraform validated, not applied; staging check AWS #32; see fix log) | ECS `healthCheck` for the API; worker heartbeat plus `healthCheck` | Heartbeat fails when Redis is closed | — | Yes |
 | SM-014 | Med | Open — Approval (Terraform) | Metric filters and alarms: job failures, revalidate failures, queue age, AI fallback, SES bounces, WAF blocks; runbook with owners | Forced failure in staging raises an alarm | SM-031 | Yes |
 | SM-015 | Med | Fixed — Pending Verification (allowlist verified locally; `/health` stays reachable until SM-012; see fix log) | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |
 | SM-018 | Low | Verified Fixed (locally; staging: real widget hostname and action, AWS #27; see fix log) | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
@@ -858,3 +858,29 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - `vitest run`: the first full run after the build had 1 failure, "the share image of a private profile is not served", which timed out at 30 s. That file then passed alone (10/10), and two further full runs passed **31/31** each. This is recorded as a timing issue on the first run after a build, not caused by this change, which adds a route only.
   - With the route removed and the web app rebuilt, the liveness test **fails**; restored and rebuilt, both tests pass.
 - **Remaining:** staging check (AWS checklist #31).
+
+### SM-013 — No ECS health checks for the API and worker (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:** neither container definition had a `healthCheck`, ECS ignores the Dockerfile `HEALTHCHECK`, and the worker has no HTTP port to probe. A hung API task or a worker with a dead Redis connection kept running unnoticed, which would silently stop sign-in emails and privacy purges.
+- **Change:**
+  - **Worker heartbeat (`apps/api/src/jobs/heartbeat.ts`):** every 15 s the worker writes the time to `/tmp/superme-worker-heartbeat` (overridable with `WORKER_HEARTBEAT_FILE`), but only when Redis answers `PING` and every BullMQ consumer is running, within 5 s. A hung check or a hung event loop writes nothing. A failed write is logged once and never crashes the worker. Shutdown removes the file.
+  - **Check script (`apps/api/src/healthcheck-worker.ts`, built to `dist/healthcheck-worker.js`):** exit 0 if the heartbeat is at most 60 s old, else 1. Reads one file; no config, no connections.
+  - **Terraform (`infra/terraform/ecs.tf`):**
+    - API: `healthCheck` runs a 4-second-bounded `fetch` of `/health/live` (interval 15 s, 3 retries, 30 s start period). Liveness only, deliberately without database or Redis calls, so a data-tier blip does not make ECS replace every API task (the cascade SM-012 removed for the web tier).
+    - Worker: `healthCheck` runs `node dist/healthcheck-worker.js` (interval 30 s, 3 retries, 60 s start period).
+- **Files changed:** `apps/api/src/jobs/heartbeat.ts` (new), `apps/api/src/healthcheck-worker.ts` (new), `apps/api/src/worker.ts`, `apps/api/test/heartbeat.test.ts` (new, 5 tests), `infra/terraform/ecs.tf`.
+- **Infrastructure impact:** new task-definition revisions for the API and the worker; `terraform plan` should show only the two `healthCheck` blocks. **Not applied.** Deploy the image containing `dist/healthcheck-worker.js` before, or together with, the worker task definition, or the worker check fails and ECS replaces the task.
+- **Regression tests:**
+  - Only a recent, well-formed timestamp counts as alive (missing, stale, garbage and future values fail).
+  - With a real Redis connection the heartbeat is written; after the connection is dropped it goes stale; `stop()` removes the file.
+  - A check that hangs or throws writes nothing.
+  - An unwritable heartbeat path causes no unhandled rejection (Node 22 would otherwise crash the worker).
+  - The compiled check script exits 1 for a missing file, 0 for a fresh one and 1 for a stale one.
+- **Commands run and results:**
+  - `apps/api` `tsc` clean; `vitest run`: **92/92** (9 files).
+  - With the write guard removed (temporary edit, restored), the unwritable-path test **fails**. The other tests cover code that did not exist before.
+  - The real worker on the local stack, with `WORKER_HEARTBEAT_FILE` in the scratchpad: the heartbeat appears within seconds and the check script exits 0.
+  - The exact API check command from `ecs.tf`, run locally: exit 0 with the API up; exit 1 against a port that accepts connections but never answers (after the 4 s timeout); exit 1 with nothing listening.
+  - Terraform 1.17.3 on a scratchpad copy: `validate` → valid; `fmt -check` → clean.
+- **Not verified here:** removal of the heartbeat on a real SIGTERM. On Windows, Git Bash's `kill -TERM` ends Node without running its signal handler (exit 143, no "shutting down" line), so the file stayed until it went stale. The removal itself is covered by the unit test; the SIGTERM path is checked on staging (AWS checklist #32).
+- **Remaining:** the Dockerfile's `HEALTHCHECK` still probes port 4000, which is wrong for the worker if the image is run outside ECS (for example with Docker Compose). ECS ignores it. Alarms on task restarts and queue age come with SM-014.

@@ -75,9 +75,15 @@ resource "aws_ecs_task_definition" "api" {
     operating_system_family = "LINUX"
   }
   container_definitions = jsonencode([{
-    name             = "api", image = local.api_image, essential = true
-    entryPoint       = ["sh", "-c"], command = ["${local.db_url_cmd} node dist/main.js"]
-    portMappings     = [{ name = "api", containerPort = 4000, protocol = "tcp", appProtocol = "http" }]
+    name         = "api", image = local.api_image, essential = true
+    entryPoint   = ["sh", "-c"], command = ["${local.db_url_cmd} node dist/main.js"]
+    portMappings = [{ name = "api", containerPort = 4000, protocol = "tcp", appProtocol = "http" }]
+    # Liveness only (SM-013): the process answers within 4 s. Deliberately no database or Redis call, so a
+    # data-tier blip does not make ECS replace every API task. ECS ignores the Dockerfile HEALTHCHECK.
+    healthCheck = {
+      command  = ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/live',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval = 15, timeout = 5, retries = 3, startPeriod = 30
+    }
     environment      = local.api_env, secrets = concat(local.api_secrets, local.db_secrets)
     logConfiguration = local.log["api"]
   }])
@@ -96,8 +102,14 @@ resource "aws_ecs_task_definition" "worker" {
     operating_system_family = "LINUX"
   }
   container_definitions = jsonencode([{
-    name             = "worker", image = local.api_image, essential = true
-    entryPoint       = ["sh", "-c"], command = ["${local.db_url_cmd} node dist/worker.js"]
+    name       = "worker", image = local.api_image, essential = true
+    entryPoint = ["sh", "-c"], command = ["${local.db_url_cmd} node dist/worker.js"]
+    # The worker has no HTTP port: it writes a heartbeat while Redis answers and every consumer runs, and this
+    # check fails when the heartbeat is over 60 s old (SM-013, apps/api/src/jobs/heartbeat.ts).
+    healthCheck = {
+      command  = ["CMD", "node", "dist/healthcheck-worker.js"]
+      interval = 30, timeout = 5, retries = 3, startPeriod = 60
+    }
     environment      = local.api_env, secrets = concat(local.api_secrets, local.db_secrets)
     logConfiguration = local.log["worker"]
   }])
