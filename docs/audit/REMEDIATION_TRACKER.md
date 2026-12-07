@@ -67,7 +67,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-018 | Low | Verified Fixed (locally; staging: real widget hostname and action, AWS #27; see fix log) | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
 | SM-019 | Low | Fixed — Pending Verification (absolute lifetime and `__Host-` cookie verified locally; re-authentication for export and delete awaits a product decision; see fix log) | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
 | SM-021 | Low | Open | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
-| SM-022 | Low | Open | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
+| SM-022 | Low | Accepted Risk (owner decision 2026-12-07: keep CLAUDE.md §6.1; see fix log) | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
 | SM-023 | Low | Open — Approval (Terraform) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
 | SM-027 | Low | Fixed — Pending Verification (mocked-model tests pass; one real-model call to confirm the schema is accepted; see fix log) | Strict nested tool schema; escape delimiter tags; cost per job | Injection and malformed-output tests (mocked model) | — | No |
 | SM-031 | Info | Verified Fixed (locally; Sentry left optional, see fix log) | Request and job correlation IDs; optional Sentry with scrubbing | Log line carries `request_id` end to end | — | No |
@@ -799,3 +799,16 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - `apps/api` `tsc --noEmit` clean, `vitest run`: **81/81** (the flow test now expects an 8-character suffix).
   - `apps/web` `tsc --noEmit` clean, `next build`, `vitest run`: **29/29**; Playwright **4/4** against the local stack.
 - **Remaining (part 2, Terraform):** a WAF rate rule on profile lookups, so guessing is also slowed at the edge. Older handles keep their 4-character suffix; owners who want a stronger link can republish from a new story. Whether to offer a "new link" button is a product choice.
+
+### SM-022 — Victim sign-in lockout (2026-12-07) — Accepted Risk
+
+- **Owner decision (2026-12-07):** keep CLAUDE.md §6.1 ("issuing a new OTP invalidates the previous one"). The audit's suggested fix, keeping several codes valid at once, contradicts that rule and is not implemented.
+- **Risk accepted:** someone who knows a user's email can request codes for it, which cancels the user's current code; after 5 requests in an hour the user cannot get a new code until the hour passes.
+- **Mitigations in place (all verified locally under their own findings):**
+  - every code request passes the Turnstile bot check, which now fails closed and checks hostname and action (SM-005, SM-018);
+  - per-IP limit of 20 code requests per hour, keyed on the real client address the web tier forwards, not a spoofable header (SM-004);
+  - 30-second resend cooldown and 5 codes per email per hour (`LIMITS`, `packages/shared/src/constants.ts`);
+  - each code is single-use and limited to 5 wrong tries (SM-003, SM-020); lockouts are audited (SM-042).
+- **Residual exposure:** a targeted attacker who solves the bot check from several addresses can block one user's sign-in for up to an hour at a time. No data is exposed and existing sessions are unaffected.
+- **Revisit if:** support reports of lockouts appear, or the audit log shows repeated `otp.lockout` rows or code requests for the same address from many IPs. The fallback then is a requester-aware per-email cap, which does not conflict with §6.1.
+- **Files changed:** this tracker and `SECURITY_FINDINGS.md` only. No code change, so no regression test.

@@ -463,7 +463,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-022 — Victim sign-in lockout
 
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Accepted Risk (owner decision, 2026-12-07):** CLAUDE.md §6.1 requires that a new code cancels the previous one, and the owner chose to keep that rule. The exposure is bounded by the mitigations listed in the `REMEDIATION_TRACKER.md` fix log.
 - **Evidence:** Anyone can call `otp/request` for any email. That replaces the victim's current code (`otp.service.ts:38`) and uses up the victim's 5 codes per hour (`:35`).
 - **Impact:** A targeted user cannot sign in for up to an hour; the abuse is limited to 5 emails per hour.
 - **Remediation:** Keep the earlier codes valid in parallel (store a small set), and make the per-email cap depend on the requester, using Turnstile plus a real IP once SM-004 is fixed.
