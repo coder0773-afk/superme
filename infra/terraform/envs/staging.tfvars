@@ -10,3 +10,5 @@ worker_count      = 1
 max_tasks         = 3
 alarm_email       = "alerts@superme.example"
 image_tag         = "replace-with-git-sha"
+# SM-016: count, do not block, until a staging load test shows the WAF thresholds do not hit real users.
+waf_count_mode = true

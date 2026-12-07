@@ -182,6 +182,23 @@ resource "aws_route53_record" "site" {
 }
 
 # ---- WAF: managed rules plus tight limits on sign-in and drafting ----
+# Paths a browser opens a profile on: one lower-case segment, as handles are (SM-011). Pages like /privacy match too;
+# the limit below is far above what a person browsing needs.
+resource "aws_wafv2_regex_pattern_set" "profile_path" {
+  provider = aws.us_east_1
+  name     = "${local.name}-profile-path"
+  scope    = "CLOUDFRONT"
+  regular_expression { regex_string = "^/[a-z0-9-]{3,30}/?$" }
+}
+
+locals {
+  # API path prefixes the rate rules below scope to (SM-016).
+  waf_api_paths = {
+    auth   = "/api/v1/auth/"
+    drafts = "/api/v1/drafts"
+  }
+}
+
 resource "aws_wafv2_web_acl" "edge" {
   provider = aws.us_east_1
   name     = local.name
@@ -194,12 +211,28 @@ resource "aws_wafv2_web_acl" "edge" {
     name     = "aws-common"
     priority = 1
     override_action {
-      none {}
+      dynamic "none" {
+        for_each = var.waf_count_mode ? [] : [1]
+        content {}
+      }
+      dynamic "count" {
+        for_each = var.waf_count_mode ? [1] : []
+        content {}
+      }
     }
     statement {
       managed_rule_group_statement {
         vendor_name = "AWS"
         name        = "AWSManagedRulesCommonRuleSet"
+        # SM-016: the group blocks any body over 8 KB, and a full profile save can come close. Count it here; the
+        # body-size rule below applies the 8 KB limit everywhere except the two routes that legitimately send more
+        # (the API caps those at 64 KB itself).
+        rule_action_override {
+          name = "SizeRestrictions_BODY"
+          action_to_use {
+            count {}
+          }
+        }
       }
     }
     visibility_config {
@@ -213,7 +246,14 @@ resource "aws_wafv2_web_acl" "edge" {
     name     = "aws-ip-reputation"
     priority = 2
     override_action {
-      none {}
+      dynamic "none" {
+        for_each = var.waf_count_mode ? [] : [1]
+        content {}
+      }
+      dynamic "count" {
+        for_each = var.waf_count_mode ? [1] : []
+        content {}
+      }
     }
     statement {
       managed_rule_group_statement {
@@ -228,21 +268,203 @@ resource "aws_wafv2_web_acl" "edge" {
     }
   }
 
+  # SM-016: bodies over 8 KB are blocked except on profile and draft saves.
   rule {
-    name     = "limit-auth-and-drafts"
+    name     = "body-size"
     priority = 3
     action {
-      block {}
+      dynamic "block" {
+        for_each = var.waf_count_mode ? [] : [1]
+        content {}
+      }
+      dynamic "count" {
+        for_each = var.waf_count_mode ? [1] : []
+        content {}
+      }
+    }
+    statement {
+      and_statement {
+        statement {
+          size_constraint_statement {
+            comparison_operator = "GT"
+            size                = 8192
+            field_to_match {
+              body { oversize_handling = "MATCH" }
+            }
+            text_transformation {
+              priority = 0
+              type     = "NONE"
+            }
+          }
+        }
+        statement {
+          not_statement {
+            statement {
+              or_statement {
+                statement {
+                  byte_match_statement {
+                    search_string         = "/api/v1/me/profile"
+                    positional_constraint = "STARTS_WITH"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+                statement {
+                  byte_match_statement {
+                    search_string         = local.waf_api_paths.drafts
+                    positional_constraint = "STARTS_WITH"
+                    field_to_match {
+                      uri_path {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "body-size"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  # Sign-in: 100 per 5 minutes per IP (SM-016 split this from draft writes; draft polling has its own limit below).
+  rule {
+    name     = "limit-auth"
+    priority = 4
+    action {
+      dynamic "block" {
+        for_each = var.waf_count_mode ? [] : [1]
+        content {}
+      }
+      dynamic "count" {
+        for_each = var.waf_count_mode ? [1] : []
+        content {}
+      }
     }
     statement {
       rate_based_statement {
         limit              = 100
         aggregate_key_type = "IP"
         scope_down_statement {
-          or_statement {
+          byte_match_statement {
+            search_string         = local.waf_api_paths.auth
+            positional_constraint = "STARTS_WITH"
+            field_to_match {
+              uri_path {}
+            }
+            text_transformation {
+              priority = 0
+              type     = "NONE"
+            }
+          }
+        }
+      }
+    }
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "auth-rate"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  # Draft writes (create, refine, save; anything but GET): 100 per 5 minutes per IP.
+  rule {
+    name     = "limit-draft-writes"
+    priority = 5
+    action {
+      dynamic "block" {
+        for_each = var.waf_count_mode ? [] : [1]
+        content {}
+      }
+      dynamic "count" {
+        for_each = var.waf_count_mode ? [1] : []
+        content {}
+      }
+    }
+    statement {
+      rate_based_statement {
+        limit              = 100
+        aggregate_key_type = "IP"
+        scope_down_statement {
+          and_statement {
             statement {
               byte_match_statement {
-                search_string         = "/api/v1/auth/"
+                search_string         = local.waf_api_paths.drafts
+                positional_constraint = "STARTS_WITH"
+                field_to_match {
+                  uri_path {}
+                }
+                text_transformation {
+                  priority = 0
+                  type     = "NONE"
+                }
+              }
+            }
+            statement {
+              not_statement {
+                statement {
+                  byte_match_statement {
+                    search_string         = "GET"
+                    positional_constraint = "EXACTLY"
+                    field_to_match {
+                      method {}
+                    }
+                    text_transformation {
+                      priority = 0
+                      type     = "NONE"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "draft-writes-rate"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  # Draft polling: one person polls about 330 times in 5 minutes at most; 1,500 leaves room for several people
+  # behind one carrier NAT. Tune from the staging load test (SM-016).
+  rule {
+    name     = "limit-draft-polling"
+    priority = 6
+    action {
+      dynamic "block" {
+        for_each = var.waf_count_mode ? [] : [1]
+        content {}
+      }
+      dynamic "count" {
+        for_each = var.waf_count_mode ? [1] : []
+        content {}
+      }
+    }
+    statement {
+      rate_based_statement {
+        limit              = 1500
+        aggregate_key_type = "IP"
+        scope_down_statement {
+          and_statement {
+            statement {
+              byte_match_statement {
+                search_string         = "${local.waf_api_paths.drafts}/"
                 positional_constraint = "STARTS_WITH"
                 field_to_match {
                   uri_path {}
@@ -255,10 +477,10 @@ resource "aws_wafv2_web_acl" "edge" {
             }
             statement {
               byte_match_statement {
-                search_string         = "/api/v1/drafts"
-                positional_constraint = "STARTS_WITH"
+                search_string         = "GET"
+                positional_constraint = "EXACTLY"
                 field_to_match {
-                  uri_path {}
+                  method {}
                 }
                 text_transformation {
                   priority = 0
@@ -272,7 +494,48 @@ resource "aws_wafv2_web_acl" "edge" {
     }
     visibility_config {
       cloudwatch_metrics_enabled = true
-      metric_name                = "auth-drafts-rate"
+      metric_name                = "draft-polling-rate"
+      sampled_requests_enabled   = true
+    }
+  }
+
+  # SM-011: each profile request makes the web tier ask the API whether the profile may be shown, so guessing
+  # "Public link" addresses costs a database lookup per try. 1,000 per 5 minutes per IP (about 3 a second) bounds
+  # that without affecting people browsing. Pages served from the CDN cache count too: WAF runs before the cache.
+  rule {
+    name     = "limit-profile-lookups"
+    priority = 7
+    action {
+      dynamic "block" {
+        for_each = var.waf_count_mode ? [] : [1]
+        content {}
+      }
+      dynamic "count" {
+        for_each = var.waf_count_mode ? [1] : []
+        content {}
+      }
+    }
+    statement {
+      rate_based_statement {
+        limit              = 1000
+        aggregate_key_type = "IP"
+        scope_down_statement {
+          regex_pattern_set_reference_statement {
+            arn = aws_wafv2_regex_pattern_set.profile_path.arn
+            field_to_match {
+              uri_path {}
+            }
+            text_transformation {
+              priority = 0
+              type     = "LOWERCASE"
+            }
+          }
+        }
+      }
+    }
+    visibility_config {
+      cloudwatch_metrics_enabled = true
+      metric_name                = "profile-lookups-rate"
       sampled_requests_enabled   = true
     }
   }

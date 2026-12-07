@@ -55,3 +55,8 @@ variable "alarm_email" {
   description = "Where CloudWatch alarms are sent"
   type        = string
 }
+variable "waf_count_mode" {
+  description = "Run the WAF's managed rule groups and custom blocking rules in Count mode: requests are counted and sampled but not blocked (SM-016). Use on staging to measure false positives before blocking."
+  type        = bool
+  default     = false
+}

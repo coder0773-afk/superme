@@ -50,7 +50,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-008 | Med | Fixed — Pending Verification (validation and public filter verified locally; CSP tightening still open; see fix log) | URL, email and phone refinements in `ProfileContentSchema`; reject client `photo`; plan CSP tightening (report-only first) | Unit: bad schemes rejected; API: 400 on `PUT /me/profile` and `/drafts/:id`; e2e: rendered `href` values are safe | — | No |
 | SM-009 | Med | Verified Fixed (locally; owner chose opt-in, 2026-12-07; see fix log) | Stop auto-publishing the account email, or make it an explicit opt-in | Publish with no contact email gives an empty public email | — | No |
 | SM-010 | Med | Verified Fixed (locally; see fix log) | Check the code before the consent check; identical responses for known and unknown emails | Same status and code for both | SM-003 | No |
-| SM-011 | Med | In Progress (owner chose longer secure suffix, 2026-12-07; generator verified locally; WAF rate rule follows in the Terraform batch; see fix log) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
+| SM-011 | Med | Fixed — Pending Verification (owner chose longer secure suffix, 2026-12-07; generator verified locally; WAF `limit-profile-lookups` validated, not applied; staging check AWS #34; see fix log parts 1 and 2) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
 | SM-025 | Low | Verified Fixed (locally; migration 0002 to run on staging first; see fix log) | Forward migration: FK on `published_version_id`, trigger blocking version `UPDATE`; conflict-safe handle and profile inserts | Concurrent publish gives 200 or 409, never 500; version `UPDATE` raises | P-3 | No |
 | SM-026 | Low | Verified Fixed (locally; owner chose 30 days for owned drafts, 2026-12-07; see fix log) | Extend expiry on claim; batched cleanup; stuck-draft sweeper; refine `jobId` | Stuck draft is recovered; duplicate job ignored | — | No |
 | SM-030 | Low | Verified Fixed (locally, Playwright; "discard draft" button not added; see fix log) | Clear the create-flow `localStorage` on sign-out | e2e: key removed | — | No |
@@ -88,7 +88,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 
 | ID | Sev | Status | Change | Verification | Depends on | AWS? |
 |---|---|---|---|---|---|---|
-| SM-016 | Med | Open — Approval (WAF) | Exclude polling from the rate rule; Count mode first; `SizeRestrictions_BODY` override | Staging load test from one IP | SM-035 | Yes |
+| SM-016 | Med | Fixed — Pending Verification (WAF rules validated, not applied; staging runs them in Count mode; load test AWS #34; see fix log) | Exclude polling from the rate rule; Count mode first; `SizeRestrictions_BODY` override | Staging load test from one IP | SM-035 | Yes |
 | SM-017 | Med | Open — Approval | Plan on PR, apply the approved plan; production restricted to `main` with reviewers; deploy role in Terraform with OIDC `sub` condition; rollback runbook and rehearsal; richer smoke tests | Staging deploy and rollback rehearsal | P-2 | Yes |
 | SM-024 | Low | Open — Approval (Terraform) | Separate migrate role; scan gate; pin Actions to SHAs; checksum for the CA bundle; document state-bucket access | `terraform plan` review | SM-028 | Yes |
 | SM-032 | Info | Open | Verify the CloudFront cache key for RSC and HTML, and its cookies | Staging header tests | Staging | Yes |
@@ -921,3 +921,30 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - Every `ALERTS.md#…` link in `monitoring.tf` checked against the runbook's headings and anchors: all resolve.
 - **Not verifiable here:** that the metric filter patterns extract the values (needs `aws logs test-metric-filter` or real logs), and that alarms fire and notify. Both are AWS checklist #33. `terraform validate` cannot catch API-side rules; one known rule is respected: a filter with `dimensions` must not set `default_value`.
 - **Remaining:** assign alarm owners before launch. Alerts on API-side events (for example `purge.nudge_failed`) are not added: the outbox recovers on its own and `purge-stuck` covers persistent failure.
+
+### SM-016 and SM-011 (part 2) — WAF rules versus real users, and profile-guessing limit (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:**
+  - SM-016: one rate rule (100 per 5 minutes per IP) covered sign-in **and** every `/api/v1/drafts` request, including the browser's GET polling every 900 ms while a draft generates. One draft with a few refines could use it up, and people sharing a mobile carrier's address would block each other. The managed common rule set also blocks any body over 8 KB, which a full profile save can approach.
+  - SM-011: nothing at the edge limited requests to profile pages, and each one costs a database lookup (the authoritative privacy check, SM-001).
+- **Change (`infra/terraform/edge.tf`, `variables.tf`, `envs/*.tfvars`):**
+
+  | Priority | Rule | What it does |
+  |---|---|---|
+  | 1 | `aws-common` | unchanged, except `SizeRestrictions_BODY` now counts instead of blocking |
+  | 2 | `aws-ip-reputation` | unchanged |
+  | 3 | `body-size` (new) | blocks bodies over 8 KB except on `/api/v1/me/profile*` and `/api/v1/drafts*`, where the API's own 64 KB limit applies |
+  | 4 | `limit-auth` | 100 per 5 min per IP on `/api/v1/auth/` (was shared with drafts) |
+  | 5 | `limit-draft-writes` (new) | 100 per 5 min per IP on `/api/v1/drafts*`, any method but GET |
+  | 6 | `limit-draft-polling` (new) | 1,500 per 5 min per IP on GET `/api/v1/drafts/…` (one person polls at most about 330) |
+  | 7 | `limit-profile-lookups` (new, SM-011) | 1,000 per 5 min per IP on single-segment paths (`^/[a-z0-9-]{3,30}/?$`, lower-cased), via a regex pattern set |
+
+  - `waf_count_mode` (default `false`): when `true`, the managed groups and every custom rule count instead of blocking. `staging.tfvars` sets `true`, so thresholds can be measured on real traffic first; `production.tfvars` sets `false`, which keeps today's blocking.
+  - The sign-in and draft-write budgets are separate rules because the AWS provider rejects the combined condition (`or` → `and` → `not` nests too deep).
+  - `docs/ops/ALERTS.md`: the WAF section names the rules and the Count switch.
+- **Infrastructure impact:** in-place update of the web ACL (rules renamed and renumbered), one new regex pattern set; both in us-east-1. **Not applied.** The `waf-blocked` alarm (SM-014) counts blocks across all rules, so it stays quiet while staging is in Count mode.
+- **Commands run and results:**
+  - Terraform 1.17.3 on a scratchpad copy: `validate` → valid (after splitting the over-nested rule; the first attempt failed with "Blocks of type `not_statement` are not expected here"); `fmt -check -recursive` → clean, tfvars included.
+  - The profile-path regex against 14 paths in Node: handles, mixed-case handles, a trailing slash and `/privacy` match; 2- and 31-character names, `/`, API, `_next`, image and sitemap paths do not.
+- **Not verifiable here:** WAF behaviour, and whether the limits suit real traffic (AWS checklist #34: Count-mode load test on staging, then blocking). The limits (1,500 polling, 1,000 profile pages, 100 sign-in) are starting points, not measurements.
+- **Remaining:** the app's own per-IP limit of 20 code requests per hour (`LIMITS.otpPerIpPerHour`) is stricter than the WAF and has the same shared-address problem; it is keyed on the real client address since SM-004. Review it with the staging load test. Long term, replacing draft polling with server-sent events would remove most of the polling traffic.

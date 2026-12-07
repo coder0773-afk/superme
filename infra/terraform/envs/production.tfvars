@@ -10,3 +10,5 @@ worker_count      = 1
 max_tasks         = 10
 alarm_email       = "alerts@superme.example"
 image_tag         = "replace-with-git-sha"
+# SM-016: block. Switch to true only temporarily, to diagnose false positives.
+waf_count_mode = false

@@ -129,8 +129,12 @@ The WAF blocked more than 1,000 requests in 5 minutes. Either an attack (no acti
 blocking real people (SM-016).
 
 1. WAF console (us-east-1) → sampled requests: which rule, which paths.
-2. Blocks on `/api/v1/drafts` or `/api/v1/me/profile` from many addresses look like false positives (the 8 KB body
-   limit, or the sign-in/draft rate rule hitting shared mobile IPs). Switch that rule to Count and raise it (SM-016).
+2. Rules, in order: `aws-common`, `aws-ip-reputation`, `body-size` (over 8 KB, except profile and draft saves),
+   `limit-auth` (100 per 5 min per IP), `limit-draft-writes` (100), `limit-draft-polling` (1,500, GET only),
+   `limit-profile-lookups` (1,000 single-segment page requests). Blocks on sign-in, drafts or profile pages from
+   many different addresses look like false positives, often several people behind one mobile carrier's address.
+3. To stop blocking while you investigate, set `waf_count_mode = true` for that environment and apply: every rule
+   then counts instead of blocking (SM-016). Raise the specific limit in `edge.tf`, then switch back.
 
 ### data-tier
 

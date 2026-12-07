@@ -301,7 +301,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-011 — "Public link" handles can be guessed and enumerated
 
 - **Severity:** Medium.
-- **Status:** Confirmed in code. Enumeration speed through CloudFront needs live measurement. **Remediation: In Progress.** New handles use an 8-character suffix from a secure generator (owner decision, 2026-12-07); the WAF rate rule is still to come. See the fix log in `REMEDIATION_TRACKER.md`.
+- **Status:** Confirmed in code. Enumeration speed through CloudFront needs live measurement. **Remediation: In Progress.** New handles use an 8-character suffix from a secure generator (owner decision, 2026-12-07), and a WAF rule limits profile-page requests to 1,000 per 5 minutes per IP (validated, not applied). **Fixed — Pending Verification.** See the fix log in `REMEDIATION_TRACKER.md` and AWS checklist #34.
 - **Evidence:**
   - `handle.ts:18-23`: the handle is `slug(name)` plus 4 base-36 characters (about 1.68 million options) from `Math.random`.
   - `/:handle` and `/api/v1/public/profiles/:handle` have no WAF or application rate limit (`edge.tf:229-276` covers only auth and drafts).
@@ -381,7 +381,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-016 — WAF rate rule versus legitimate traffic
 
 - **Severity:** Medium.
-- **Status:** Potential. Requires live verification.
+- **Status:** Potential. Requires live verification. **Remediation: Fixed — Pending Verification.** Draft polling has its own higher limit, sign-in and draft writes have separate budgets, the 8 KB body limit no longer applies to profile and draft saves, and a `waf_count_mode` switch runs all blocking rules in Count (on for staging). Validated, not applied; thresholds still to be confirmed by a staging load test. See the fix log in `REMEDIATION_TRACKER.md` and AWS checklist #34.
 - **Evidence:**
   - `edge.tf:229-276`: 100 requests per 5 minutes per IP on `/api/v1/auth/*` and `/api/v1/drafts*`, **including** `GET /drafts/:id` polling every 900 ms (`create-flow.tsx:65-73`).
   - One draft plus three refines can use 100 or more polls.
