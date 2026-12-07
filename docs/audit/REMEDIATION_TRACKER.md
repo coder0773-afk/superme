@@ -90,9 +90,9 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 |---|---|---|---|---|---|---|
 | SM-016 | Med | Fixed — Pending Verification (WAF rules validated, not applied; staging runs them in Count mode; load test AWS #34; see fix log) | Exclude polling from the rate rule; Count mode first; `SizeRestrictions_BODY` override | Staging load test from one IP | SM-035 | Yes |
 | SM-017 | Med | Open — Approval | Plan on PR, apply the approved plan; production restricted to `main` with reviewers; deploy role in Terraform with OIDC `sub` condition; rollback runbook and rehearsal; richer smoke tests | Staging deploy and rollback rehearsal | P-2 | Yes |
-| SM-024 | Low | Open — Approval (Terraform) | Separate migrate role; scan gate; pin Actions to SHAs; checksum for the CA bundle; document state-bucket access | `terraform plan` review | SM-028 | Yes |
+| SM-024 | Low | Fixed — Pending Verification | Separate migrate role; scan gate; pin Actions to SHAs; checksum for the CA bundle; document state-bucket access | `terraform plan` review | SM-028 | Yes |
 | SM-032 | Info | Open | Verify the CloudFront cache key for RSC and HTML, and its cookies | Staging header tests | Staging | Yes |
-| SM-040 | Low | Open — Approval (Terraform) | Separate `api` and `worker` task roles; `ANTHROPIC_API_KEY` to the worker only, `TURNSTILE_SECRET` to the API only | IAM policy simulator on staging | — | Yes |
+| SM-040 | Low | Fixed — Pending Verification | Separate `api` and `worker` task roles; `ANTHROPIC_API_KEY` to the worker only, `TURNSTILE_SECRET` to the API only | IAM policy simulator on staging | — | Yes |
 | SM-043 | **High** | Verified Fixed (local Docker build; first staging deploy to confirm; see fix log) | Bake `API_INTERNAL_URL=http://api:4000` into the web image (Dockerfile `ARG`/`ENV` and/or `deploy.yml --build-arg`), or proxy `/api/v1` at runtime; add a deploy smoke test through CloudFront | Routes-manifest destination check; `curl /api/v1/me` through the site (AWS #23) | — | Smoke test only |
 | SM-041 | Info | Accepted Risk (owner, 2026-12-07) | Decide on customer-managed KMS keys before launch (changing the RDS key later needs a snapshot and restore) | `terraform plan` review | — | Yes |
 
@@ -980,3 +980,24 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 
 - **Decision:** the owner chose AWS-managed keys for launch. Encryption at rest stays on for RDS, ElastiCache, Secrets Manager and ECR. No code or Terraform change.
 - **Revisit when:** a customer or regulation needs separate key control or key audit. Changing the RDS key later needs a snapshot and restore.
+
+### SM-040 and SM-024 — Least privilege and supply chain (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:** one task role (`aws_iam_role.app`, SES plus CloudFront) and one secret list served the API, the worker and the migration task; images were pushed without a vulnerability gate; Actions were pinned by movable tags; the RDS CA bundle was downloaded at build time with no checksum; the state bucket's sensitivity was not documented.
+- **Change:**
+  - `infra/terraform/iam.tf`: `aws_iam_role.app` replaced by `api` (no policy), `worker` (`ses:SendEmail` on the domain identity and configuration sets, `cloudfront:CreateInvalidation` on the distribution) and `migrate` (no policy). The execution role is unchanged: it still reads the secret at task start, and no task role can read Secrets Manager.
+  - `infra/terraform/ecs.tf`: per-process secret lists. API: `COOKIE_SECRET`, `REDIS_URL`, `TURNSTILE_SECRET`. Worker: `COOKIE_SECRET` (it opens the sealed sign-in code, SM-006), `REDIS_URL`, `REVALIDATE_SECRET`, `ANTHROPIC_API_KEY`. Each task definition uses its own role.
+  - `apps/api/src/config.ts`: the production checks for `TURNSTILE_SECRET` and `REVALIDATE_SECRET` moved from `config()` (which every process runs) to `requireProcessSecrets(role)`, called by `main.ts` (`api`) and `worker.ts` (`worker`). Without this the worker would refuse to start once it no longer receives the Turnstile secret. The other production checks are unchanged.
+  - `.github/workflows/ci.yml`, `deploy.yml`: every `uses:` pinned to the commit SHA its tag pointed at on 2026-12-07 (resolved with `git ls-remote`), with the tag in a comment.
+  - `deploy.yml`: build, then Trivy 0.76.2 (released 2026-11-05; ARM64 tarball checked against its SHA-256 from the release's checksum file) scans both images, then push. A fixable HIGH or CRITICAL vulnerability stops the deploy before anything is pushed; unfixed ones are printed. Exceptions go in `.trivyignore` (new, empty, with the required format).
+  - `apps/api/Dockerfile`: `COPY apps/api/certs/rds-global-bundle.pem` replaces `ADD https://…`. `apps/api/certs/README.md` records source, date, SHA-256 and how to refresh.
+  - `infra/README.md`: state bucket requirements (versioning, encryption, Block Public Access, TLS-only and principal-restricted bucket policy, access logging) and why: the state holds the Redis password and other generated secrets.
+- **Infrastructure impact (not applied):** `terraform plan` should show the `app` role and policy destroyed, three roles and one policy created, and new revisions of the `api`, `worker` and `migrate` task definitions. The deploy's targeted apply of the task definitions pulls the new roles in as dependencies. Running tasks keep the old role until they are replaced; deploy the API image built from this commit at the same time, since older images would refuse to start without `REVALIDATE_SECRET` in the API task.
+- **Regression tests and commands:**
+  - `apps/api/test/process-secrets.test.ts` (new, 4 tests): API config without the AI key or purge secret, worker config without the Turnstile secret, each process refusing to start without its own secret, nothing required outside production. Against the original `config.ts` (temporary `git show HEAD:` copy, then restored) all 4 **fail**.
+  - API suite: **100/100** (11 files). `tsc --noEmit` clean.
+  - `docker build -f apps/api/Dockerfile`: built; `/app/rds-ca.pem` in the image has SHA-256 `90a6f1a7…f21b`, the same as the vendored file. All 114 certificates in the bundle have `OU=Amazon RDS`.
+  - The built image in production mode: `node dist/main.js` without `TURNSTILE_SECRET` → exits with "TURNSTILE_SECRET is required in production"; `node dist/worker.js` without `REVALIDATE_SECRET` → "REVALIDATE_SECRET is required in production"; the worker with it and without `TURNSTILE_SECRET` → `worker starting`. Test image removed afterwards.
+  - Terraform 1.17.3 on a scratchpad copy: `validate` → valid; `fmt -check -recursive` → clean. Both workflows parse as YAML (`yaml@2` in the scratchpad); no `uses:` line is left without a 40-character SHA.
+- **Not verified here:** Trivy itself was not run (no ARM64 runner and no registry here); the first deploy shows whether today's base image passes the gate. The Trivy checksum comes from the same release page as the binary; verifying its cosign signature would be stronger. IAM behaviour needs staging (AWS checklist #36).
+- **Remaining:** keep the pins current (Dependabot for `github-actions` can raise SHA updates); refresh the CA bundle when AWS announces a new root.

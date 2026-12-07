@@ -480,7 +480,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-024 — Least-privilege and supply-chain gaps
 
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Fixed — Pending Verification**: migrate task has its own role with no permissions, the deploy scans images with a pinned Trivy before pushing, every Action is pinned to a commit SHA, the RDS CA bundle is vendored with a recorded checksum, and the state-bucket lockdown is documented in `infra/README.md`. Needs `terraform plan` and a first deploy (AWS checklist #36). See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `ecs.tf:114`: the `migrate` task uses the app role, which allows `ses:SendEmail` and `cloudfront:CreateInvalidation`. It needs neither.
   - The ECR `scan_on_push` result does not block deployment.
@@ -643,7 +643,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-040 — API and worker share one IAM role and one set of secrets (Low)
 
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Fixed — Pending Verification**: separate `api` (no policy), `worker` (SES and CloudFront) and `migrate` (no policy) task roles; the API task gets `COOKIE_SECRET`, `REDIS_URL`, `TURNSTILE_SECRET`; the worker gets `COOKIE_SECRET`, `REDIS_URL`, `REVALIDATE_SECRET`, `ANTHROPIC_API_KEY`. `apps/api/test/process-secrets.test.ts` passes 4/4. Needs the IAM check on staging (AWS checklist #36).
 - **Evidence:**
   - `ecs.tf:72,93`: the `api` and `worker` task definitions both use `aws_iam_role.app`, which allows `ses:SendEmail` and `cloudfront:CreateInvalidation`, and both receive every app secret (`ecs.tf:52-55`), including `ANTHROPIC_API_KEY`.
   - The API itself never sends email, never calls Anthropic and never invalidates CloudFront. It only enqueues jobs.

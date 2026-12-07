@@ -44,12 +44,20 @@ export function config(): Config {
   if (c.NODE_ENV === 'production') {
     if (c.DEV_EXPOSE_OTP) throw new Error('DEV_EXPOSE_OTP must be false in production');
     if (!c.COOKIE_SECURE) throw new Error('COOKIE_SECURE must be true in production');
-    if (!c.TURNSTILE_SECRET) throw new Error('TURNSTILE_SECRET is required in production');
-    if (!c.REVALIDATE_SECRET) throw new Error('REVALIDATE_SECRET is required in production');
     if (c.EMAIL_TRANSPORT !== 'ses') throw new Error('EMAIL_TRANSPORT must be ses in production (SM-006)');
   }
   cached = c;
   return c;
+}
+
+/**
+ * Secrets only one process needs (SM-040): each task gets only its own, so the internet-facing API never holds the AI
+ * key or the purge secret. Called by each entry point at start-up; in production a missing secret stops the process.
+ */
+export function requireProcessSecrets(role: 'api' | 'worker', c: Config = config()): void {
+  if (c.NODE_ENV !== 'production') return;
+  if (role === 'api' && !c.TURNSTILE_SECRET) throw new Error('TURNSTILE_SECRET is required in production');
+  if (role === 'worker' && !c.REVALIDATE_SECRET) throw new Error('REVALIDATE_SECRET is required in production');
 }
 
 /** Test helper: re-read env. */

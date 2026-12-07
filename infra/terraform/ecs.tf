@@ -49,10 +49,12 @@ locals {
     { name = "WEB_INTERNAL_URL", value = "http://web:3000" },
     { name = "CLOUDFRONT_DISTRIBUTION_ID", value = aws_cloudfront_distribution.main.id }
   ]
-  api_secrets = [
-    for k in ["COOKIE_SECRET", "REVALIDATE_SECRET", "REDIS_URL", "ANTHROPIC_API_KEY", "TURNSTILE_SECRET"] :
-    { name = k, valueFrom = "${aws_secretsmanager_secret.app.arn}:${k}::" }
-  ]
+  # Each process gets only the secrets it reads (SM-040): the internet-facing API never holds the AI key or the
+  # purge secret; the worker never holds the Turnstile secret. apps/api/src/config.ts requireProcessSecrets checks it.
+  app_secret = { for k in ["COOKIE_SECRET", "REVALIDATE_SECRET", "REDIS_URL", "ANTHROPIC_API_KEY", "TURNSTILE_SECRET"] :
+  k => { name = k, valueFrom = "${aws_secretsmanager_secret.app.arn}:${k}::" } }
+  api_secrets    = [for k in ["COOKIE_SECRET", "REDIS_URL", "TURNSTILE_SECRET"] : local.app_secret[k]]
+  worker_secrets = [for k in ["COOKIE_SECRET", "REDIS_URL", "REVALIDATE_SECRET", "ANTHROPIC_API_KEY"] : local.app_secret[k]]
   # The RDS-managed password secret is combined into DATABASE_URL by the entrypoint below.
   db_secrets = [
     { name = "DB_USER", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:username::" },
@@ -69,7 +71,7 @@ resource "aws_ecs_task_definition" "api" {
   cpu                      = 512
   memory                   = 1024
   execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.app.arn
+  task_role_arn            = aws_iam_role.api.arn
   runtime_platform {
     cpu_architecture        = "ARM64"
     operating_system_family = "LINUX"
@@ -96,7 +98,7 @@ resource "aws_ecs_task_definition" "worker" {
   cpu                      = 512
   memory                   = 1024
   execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.app.arn
+  task_role_arn            = aws_iam_role.worker.arn
   runtime_platform {
     cpu_architecture        = "ARM64"
     operating_system_family = "LINUX"
@@ -110,7 +112,7 @@ resource "aws_ecs_task_definition" "worker" {
       command  = ["CMD", "node", "dist/healthcheck-worker.js"]
       interval = 30, timeout = 5, retries = 3, startPeriod = 60
     }
-    environment      = local.api_env, secrets = concat(local.api_secrets, local.db_secrets)
+    environment      = local.api_env, secrets = concat(local.worker_secrets, local.db_secrets)
     logConfiguration = local.log["worker"]
   }])
 }
@@ -123,7 +125,7 @@ resource "aws_ecs_task_definition" "migrate" {
   cpu                      = 256
   memory                   = 512
   execution_role_arn       = aws_iam_role.execution.arn
-  task_role_arn            = aws_iam_role.app.arn
+  task_role_arn            = aws_iam_role.migrate.arn
   runtime_platform {
     cpu_architecture        = "ARM64"
     operating_system_family = "LINUX"

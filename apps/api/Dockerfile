@@ -18,8 +18,9 @@ RUN pnpm --filter @superme/api... build \
 FROM node:22-bookworm-slim
 ENV NODE_ENV=production NODE_EXTRA_CA_CERTS=/app/rds-ca.pem
 WORKDIR /app
-# Amazon RDS certificate bundle, so DATABASE_SSL=true verifies the database certificate.
-ADD --chmod=644 https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /app/rds-ca.pem
+# Amazon RDS certificate bundle, so DATABASE_SSL=true verifies the database certificate. Vendored, not downloaded at
+# build time (SM-024): see apps/api/certs/README.md for its source, checksum and how to refresh it.
+COPY --chmod=644 apps/api/certs/rds-global-bundle.pem /app/rds-ca.pem
 COPY --from=build --chown=node:node /out ./
 USER node
 EXPOSE 4000

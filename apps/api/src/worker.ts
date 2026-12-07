@@ -3,7 +3,7 @@ import { Job, Worker } from 'bullmq';
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront';
 import { Redis } from 'ioredis';
 import { createDb } from '@superme/db';
-import { config } from './config.js';
+import { config, requireProcessSecrets } from './config.js';
 import { AiGateway } from './ai/ai-gateway.js';
 import { RedisAiBudget } from './ai/ai-budget.js';
 import { runDraft as runDraftJob, sweepStuckDrafts } from './jobs/drafts.js';
@@ -21,6 +21,7 @@ import { initSentry } from './sentry.js';
  */
 await initSentry('worker');
 const c = config();
+requireProcessSecrets('worker', c);
 const connection = new Redis(c.REDIS_URL, { maxRetriesPerRequest: null });
 // Bounded waits (SM-039); longer than the API's, for batch housekeeping.
 const { db, pool } = createDb(c.DATABASE_URL, 5, { statementMs: 30_000 });

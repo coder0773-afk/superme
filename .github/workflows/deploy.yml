@@ -25,22 +25,44 @@ jobs:
       TAG: ${{ github.sha }}
       AWS_REGION: ap-south-1
     steps:
-      - uses: actions/checkout@v4
-      - uses: aws-actions/configure-aws-credentials@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ap-south-1
-      - uses: aws-actions/amazon-ecr-login@v2
+      - uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2
         id: ecr
-      - name: Build and push images (arm64)
+      - name: Build images (arm64)
         run: |
           R=${{ steps.ecr.outputs.registry }}
           docker build -f apps/api/Dockerfile -t $R/superme/api:$TAG .
           docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_SITE_URL=${{ vars.SITE_URL }} \
             --build-arg NEXT_PUBLIC_TURNSTILE_SITE_KEY=${{ vars.TURNSTILE_SITE_KEY }} -t $R/superme/web:$TAG .
+      - name: Install Trivy
+        # SM-024: pinned release and checksum. Upgrade deliberately: both values change together.
+        env:
+          TRIVY_VERSION: 0.76.2
+          TRIVY_SHA256: ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3
+        run: |
+          f="trivy_${TRIVY_VERSION}_Linux-ARM64.tar.gz"
+          curl -sSfLo "$f" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f"
+          echo "${TRIVY_SHA256}  $f" | sha256sum -c -
+          tar -xzf "$f" trivy
+      - name: Scan images (block on fixable high or critical)
+        # SM-024: nothing is pushed while an image has a HIGH or CRITICAL vulnerability that has a fix. Exceptions go
+        # in .trivyignore with a reason and an expiry date. Unfixed ones are listed in the log for review.
+        run: |
+          R=${{ steps.ecr.outputs.registry }}
+          for i in api web; do
+            ./trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress $R/superme/$i:$TAG
+            ./trivy image --scanners vuln --severity HIGH,CRITICAL --exit-code 0 --no-progress --quiet $R/superme/$i:$TAG
+          done
+      - name: Push images
+        run: |
+          R=${{ steps.ecr.outputs.registry }}
           docker push $R/superme/api:$TAG
           docker push $R/superme/web:$TAG
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
       - name: Terraform apply (new task definitions)
         working-directory: infra/terraform
         run: |

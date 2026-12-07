@@ -1,0 +1,4 @@
+# Accepted image vulnerabilities for the deploy scan (SM-024, .github/workflows/deploy.yml).
+# One ID per line. Each entry needs a comment: why it does not apply or why it waits, who accepted it, and a review date.
+# Example:
+# CVE-0000-00000  # not reachable: <reason>. Accepted by <name> 2026-12-07, review by 2027-01-07

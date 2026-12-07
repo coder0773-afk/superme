@@ -14,7 +14,11 @@ Terraform in `terraform/` creates one environment per workspace (`staging`, `pro
 
 ## First-time setup
 
-1. Create an S3 bucket for Terraform state (versioned, encrypted) and a Route 53 hosted zone for your domain.
+1. Create an S3 bucket for Terraform state and a Route 53 hosted zone for your domain. The state holds the Redis password, the cookie and revalidate secrets and the CloudFront origin secret in plain text, so lock the bucket down (SM-024):
+   - versioning on; default encryption on (SSE-S3 or SSE-KMS); Block Public Access on all four settings; object ownership "bucket owner enforced" (no ACLs);
+   - a bucket policy that denies requests without TLS (`aws:SecureTransport = false`) and allows access only to the deploy role and the named administrators (deny everyone else with `aws:PrincipalArn` not in that list);
+   - server access logging or CloudTrail data events on the bucket, so state reads can be audited;
+   - nobody else gets `s3:GetObject` on it: anyone who can read the state can read those secrets.
 2. Fill in `terraform/envs/<env>.tfvars` (domain, zone id, alarm email).
 3. Create a GitHub OIDC deploy role in AWS and set these GitHub variables: `AWS_DEPLOY_ROLE_ARN`, `TF_STATE_BUCKET`, `SITE_URL`, `TURNSTILE_SITE_KEY`. Add a reviewer to the `production` environment.
 4. First apply (from your machine):
