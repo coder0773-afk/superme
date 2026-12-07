@@ -459,6 +459,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
   - There is no documented rotation. `secrets.tf` uses `ignore_changes`.
 - **Remediation:** Use a dedicated `OTP_HMAC_KEY`, support key rotation (try the current and previous keys), and document the rotation runbook.
 - **Regression test:** A code issued under the previous key still verifies during the rotation window.
+- **Remediation: Fixed — Pending Verification (2026-12-07)**: dedicated `OTP_HMAC_KEY` with `OTP_HMAC_KEY_PREVIOUS` for rotation, Terraform-generated, runbook in `docs/ops/SECRETS.md`. `apps/api/test/otp-key-rotation.test.ts` passes 6/6. See the fix log in `REMEDIATION_TRACKER.md`.
 - **AWS access needed:** Partly (Secrets Manager).
 
 ### SM-022 — Victim sign-in lockout

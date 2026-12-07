@@ -8,7 +8,7 @@ import { config, requireProcessSecrets, resetConfig } from '../src/config.js';
 
 const saved = { ...process.env };
 const base = {
-  NODE_ENV: 'production', DATABASE_URL: 'postgres://unused', COOKIE_SECRET: 'x'.repeat(40),
+  NODE_ENV: 'production', DATABASE_URL: 'postgres://unused', COOKIE_SECRET: 'x'.repeat(40), OTP_HMAC_KEY: 'o'.repeat(40),
   COOKIE_SECURE: 'true', DEV_EXPOSE_OTP: 'false', EMAIL_TRANSPORT: 'ses'
 };
 

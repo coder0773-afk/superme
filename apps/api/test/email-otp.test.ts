@@ -104,7 +104,7 @@ describe('OTP email job (SM-006)', () => {
 
   it('production refuses the console transport', () => {
     const saved = { ...process.env };
-    Object.assign(process.env, { NODE_ENV: 'production', COOKIE_SECURE: 'true', DEV_EXPOSE_OTP: 'false', TURNSTILE_SECRET: 't', REVALIDATE_SECRET: 'r', EMAIL_TRANSPORT: 'console' });
+    Object.assign(process.env, { NODE_ENV: 'production', COOKIE_SECURE: 'true', DEV_EXPOSE_OTP: 'false', TURNSTILE_SECRET: 't', REVALIDATE_SECRET: 'r', EMAIL_TRANSPORT: 'console', OTP_HMAC_KEY: 'o'.repeat(40) });
     resetConfig();
     try {
       expect(() => config()).toThrow(/EMAIL_TRANSPORT must be ses/);

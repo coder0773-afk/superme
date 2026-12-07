@@ -1,5 +1,5 @@
 import { SendEmailCommand, SESv2Client } from '@aws-sdk/client-sesv2';
-import { config } from '../config.js';
+import { config, otpKeys } from '../config.js';
 import { open } from '../common/crypto.js';
 import type { EmailJob } from '../infra/queues.js';
 
@@ -8,7 +8,14 @@ export const OTP_SEAL = 'otp-email-job';
 
 /** The plain code of an OTP job. Accepts the old unsealed format so jobs queued before this deploy still send. */
 export function otpCodeOf(job: EmailJob): string {
-  if (job.data.sealedCode) return open(config().COOKIE_SECRET, OTP_SEAL, job.data.sealedCode);
+  const sealed = job.data.sealedCode;
+  if (sealed) {
+    // Current key first, then the previous one, so jobs queued just before a key rotation still send (SM-021).
+    const keys = otpKeys();
+    for (const [i, k] of keys.entries()) {
+      try { return open(k, OTP_SEAL, sealed); } catch (e) { if (i === keys.length - 1) throw e; }
+    }
+  }
   return job.data.code ?? '';
 }
 

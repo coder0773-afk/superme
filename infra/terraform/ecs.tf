@@ -51,10 +51,10 @@ locals {
   ]
   # Each process gets only the secrets it reads (SM-040): the internet-facing API never holds the AI key or the
   # purge secret; the worker never holds the Turnstile secret. apps/api/src/config.ts requireProcessSecrets checks it.
-  app_secret = { for k in ["COOKIE_SECRET", "REVALIDATE_SECRET", "REDIS_URL", "ANTHROPIC_API_KEY", "TURNSTILE_SECRET"] :
+  app_secret = { for k in ["COOKIE_SECRET", "REVALIDATE_SECRET", "REDIS_URL", "ANTHROPIC_API_KEY", "TURNSTILE_SECRET", "OTP_HMAC_KEY", "OTP_HMAC_KEY_PREVIOUS"] :
   k => { name = k, valueFrom = "${aws_secretsmanager_secret.app.arn}:${k}::" } }
-  api_secrets    = [for k in ["COOKIE_SECRET", "REDIS_URL", "TURNSTILE_SECRET"] : local.app_secret[k]]
-  worker_secrets = [for k in ["COOKIE_SECRET", "REDIS_URL", "REVALIDATE_SECRET", "ANTHROPIC_API_KEY"] : local.app_secret[k]]
+  api_secrets    = [for k in ["COOKIE_SECRET", "REDIS_URL", "TURNSTILE_SECRET", "OTP_HMAC_KEY", "OTP_HMAC_KEY_PREVIOUS"] : local.app_secret[k]]
+  worker_secrets = [for k in ["COOKIE_SECRET", "REDIS_URL", "REVALIDATE_SECRET", "ANTHROPIC_API_KEY", "OTP_HMAC_KEY", "OTP_HMAC_KEY_PREVIOUS"] : local.app_secret[k]]
   # The RDS-managed password secret is combined into DATABASE_URL by the entrypoint below.
   db_secrets = [
     { name = "DB_USER", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:username::" },

@@ -10,6 +10,13 @@ const Env = z.object({
   APP_ORIGIN: z.string().url().default('http://localhost:3000'),
   COOKIE_SECRET: z.string().min(32, 'COOKIE_SECRET must be at least 32 characters'),
   COOKIE_SECURE: bool,
+  /**
+   * Key for sign-in and deletion codes (SM-021): their HMAC in Redis, the sealed copy in the email job, and the lockout
+   * audit hash. Separate from COOKIE_SECRET. During a rotation, put the old key in OTP_HMAC_KEY_PREVIOUS for at least
+   * the code lifetime (10 minutes) plus the email queue's retry window, then remove it (docs/ops/SECRETS.md).
+   */
+  OTP_HMAC_KEY: z.string().default('').refine((v) => v === '' || v.length >= 32, 'OTP_HMAC_KEY must be at least 32 characters'),
+  OTP_HMAC_KEY_PREVIOUS: z.string().default('').refine((v) => v === '' || v.length >= 32, 'OTP_HMAC_KEY_PREVIOUS must be at least 32 characters'),
   DEV_EXPOSE_OTP: bool,
   ANTHROPIC_API_KEY: z.string().default(''),
   AI_MODEL: z.string().default('claude-haiku-5-5'),
@@ -44,10 +51,20 @@ export function config(): Config {
   if (c.NODE_ENV === 'production') {
     if (c.DEV_EXPOSE_OTP) throw new Error('DEV_EXPOSE_OTP must be false in production');
     if (!c.COOKIE_SECURE) throw new Error('COOKIE_SECURE must be true in production');
+    if (!c.OTP_HMAC_KEY) throw new Error('OTP_HMAC_KEY is required in production (SM-021)');
     if (c.EMAIL_TRANSPORT !== 'ses') throw new Error('EMAIL_TRANSPORT must be ses in production (SM-006)');
   }
   cached = c;
   return c;
+}
+
+/**
+ * Code keys, current first (SM-021). Outside production an unset OTP_HMAC_KEY falls back to COOKIE_SECRET, so existing
+ * local setups keep working; production refuses to start without it (above).
+ */
+export function otpKeys(c: Config = config()): string[] {
+  const current = c.OTP_HMAC_KEY || c.COOKIE_SECRET;
+  return c.OTP_HMAC_KEY_PREVIOUS && c.OTP_HMAC_KEY_PREVIOUS !== current ? [current, c.OTP_HMAC_KEY_PREVIOUS] : [current];
 }
 
 /**

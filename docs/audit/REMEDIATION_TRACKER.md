@@ -66,7 +66,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-015 | Med | Fixed — Pending Verification (allowlist verified locally; `/health` stays reachable until SM-012; see fix log) | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |
 | SM-018 | Low | Verified Fixed (locally; staging: real widget hostname and action, AWS #27; see fix log) | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
 | SM-019 | Low | Fixed — Pending Verification (all parts verified locally; cookie swap needs staging, AWS checklist #29) | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
-| SM-021 | Low | Open | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
+| SM-021 | Low | Fixed — Pending Verification | Dedicated `OTP_HMAC_KEY` with previous-key rotation; runbook | Old-key code verifies during the window | — | Secrets yes |
 | SM-022 | Low | Accepted Risk (owner decision 2026-12-07: keep CLAUDE.md §6.1; see fix log) | Multi-code validity or a requester-aware cap | Victim's earlier code still works | SM-004 | No |
 | SM-023 | Low | Fixed — Pending Verification (route check verified locally; WAF rule validated, not applied; staging check AWS #35; see fix log) | Block `/api/revalidate` at CloudFront or WAF | Public request gives 403 | — | Yes |
 | SM-027 | Low | Fixed — Pending Verification (mocked-model tests pass; one real-model call to confirm the schema is accepted; see fix log) | Strict nested tool schema; escape delimiter tags; cost per job | Injection and malformed-output tests (mocked model) | — | No |
@@ -1025,3 +1025,18 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Change:** `apps/web/app/create/create-flow.tsx`: a "Start over" button under "Rewrite my story" (disabled while drafting). After `window.confirm` it stops any polling, calls `clearCreateFlow()`, drops the draft from the page and returns to an empty write step. Cancelling keeps everything. The server-side draft is left alone: only this browser's anonymous cookie can open it and it expires on its own (7 days anonymous).
 - **Test:** `apps/web/e2e/flow.spec.ts` "start over forgets the story and draft on this browser": cancel keeps the story in `localStorage`; confirm returns to an empty write step, `localStorage` holds neither the story nor a `draftId`, and a reload does not bring the story back.
 - **Commands run and results:** web `tsc --noEmit` clean; `next build`; Playwright **6/6** (both projects).
+
+### SM-021 — Dedicated OTP key and rotation (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:** `COOKIE_SECRET` doubled as the OTP HMAC key, the seal key for codes in email jobs and the lockout audit hash key, and there was no way to change it without breaking codes in flight.
+- **Change:**
+  - `apps/api/src/config.ts`: `OTP_HMAC_KEY` (required in production, 32+ characters) and `OTP_HMAC_KEY_PREVIOUS` (optional, 32+ when set). `otpKeys()` returns the current key, then the previous one. Outside production an unset `OTP_HMAC_KEY` falls back to `COOKIE_SECRET`, so local setups keep working.
+  - `apps/api/src/auth/otp.service.ts`: codes are hashed and sealed with the current key; the atomic Redis check also accepts the hash under the previous key (one extra argument to the script). The lockout audit hash uses the current key.
+  - `apps/api/src/jobs/email.ts`: `otpCodeOf` opens sealed codes with the current key, then the previous one.
+  - `infra/terraform/secrets.tf`: `random_password.otp` (64 characters) as `OTP_HMAC_KEY`, and `OTP_HMAC_KEY_PREVIOUS = ""`, both given to the API and worker tasks (`ecs.tf`).
+  - `docs/ops/SECRETS.md` (new): rotation runbook for every app secret, with the two-step `OTP_HMAC_KEY` rotation and an emergency variant.
+  - `.env.example`: the new keys; the `COOKIE_SECRET` comment corrected (it signs nothing today).
+- **Compatibility:** no environment has been deployed. If one had been, Terraform would not add the new keys to the existing secret (`ignore_changes`); they would have to be added by hand before deploying this code, with `OTP_HMAC_KEY_PREVIOUS` set to the old `COOKIE_SECRET` for an hour so codes in flight survive.
+- **Tests:** `apps/api/test/otp-key-rotation.test.ts` (new, 6): changing `COOKIE_SECRET` leaves a sent code valid; during a rotation a sign-in code, a deletion code and an email job made under the previous key work; after the previous key is removed they are refused; new codes always use the current key; production refuses to start without the key or with a short one. With the original code (temporary `git show HEAD:` copies of the three files, then restored) 3 of the 6 **fail** (key independence, refusal after the window, production check); the other 3 pass on the old code only because it had a single fixed key, so there was nothing to rotate. Two existing production-mode tests now set `OTP_HMAC_KEY`.
+- **Commands run and results:** API `tsc --noEmit` clean; `vitest run` **110/110** (12 files). Terraform 1.17.3 on a scratchpad copy: `validate` → valid; `fmt` applied to `secrets.tf` (alignment only), then `fmt -check` clean.
+- **Remaining:** the rotation itself is a staging exercise (AWS checklist #37).

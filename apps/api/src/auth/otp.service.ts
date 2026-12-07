@@ -2,7 +2,7 @@ import { HttpStatus, Inject, Injectable, Optional } from '@nestjs/common';
 import { AuditService } from '../infra/audit.service.js';
 import type { Redis } from 'ioredis';
 import { LIMITS } from '@superme/shared';
-import { config } from '../config.js';
+import { config, otpKeys } from '../config.js';
 import { hmac, otpCode, seal } from '../common/crypto.js';
 import { OTP_SEAL } from '../jobs/email.js';
 import { apiError } from '../common/errors.js';
@@ -22,7 +22,8 @@ export type OtpPurpose = 'sign-in' | 'delete';
  * Checks a code in ONE atomic step (SM-003, SM-020): Redis runs the script without interleaving other commands,
  * so concurrent guesses are counted one by one and a correct code can be used exactly once.
  * KEYS[1] = otp key; ARGV[1] = HMAC of the submitted code; ARGV[2] = max wrong tries;
- * ARGV[3] = '1' to use the code up on a match, '0' to only confirm it (wrong tries still count).
+ * ARGV[3] = '1' to use the code up on a match, '0' to only confirm it (wrong tries still count);
+ * ARGV[4] = HMAC under the previous key during a key rotation (SM-021), or ''.
  * Returns 'expired' | 'locked' | 'ok' | 'wrong:<attempts so far>'.
  * Comparing HMACs with Lua `==` is not constant-time; that leaks nothing useful, because the attacker cannot
  * compute the HMAC of a guess without the server key.
@@ -33,7 +34,7 @@ if not raw then return 'expired' end
 local s = cjson.decode(raw)
 local max = tonumber(ARGV[2])
 if s.attempts >= max then redis.call('DEL', KEYS[1]); return 'locked' end
-if s.h == ARGV[1] then
+if s.h == ARGV[1] or (ARGV[4] ~= '' and s.h == ARGV[4]) then
   if ARGV[3] == '1' then redis.call('DEL', KEYS[1]) end
   return 'ok'
 end
@@ -58,8 +59,9 @@ export class OtpService {
   ) {}
 
   private key = (email: string, purpose: OtpPurpose) => (purpose === 'delete' ? `otpdel:${email}` : `otp:${email}`);
-  private digest = (email: string, code: string, purpose: OtpPurpose) =>
-    hmac(config().COOKIE_SECRET, purpose === 'delete' ? `delete:${email}:${code}` : `${email}:${code}`);
+  /** HMACs of the code under each key, current first (SM-021). */
+  private digests = (email: string, code: string, purpose: OtpPurpose) =>
+    otpKeys().map((k) => hmac(k, purpose === 'delete' ? `delete:${email}:${code}` : `${email}:${code}`));
 
   async send(email: string, ip: string | null, purpose: OtpPurpose = 'sign-in'): Promise<{ resendIn: number; devCode?: string }> {
     const existing = await this.redis.get(this.key(email, purpose));
@@ -71,11 +73,11 @@ export class OtpService {
     await this.limits.hit(`otp:email:${email}`, LIMITS.otpPerEmailPerHour, 3600, 'Too many codes for this email. Try again in an hour.');
     if (ip) await this.limits.hit(`otp:ip:${ip}`, LIMITS.otpPerIpPerHour, 3600);
     const code = otpCode();
-    const stored: Stored = { h: this.digest(email, code, purpose), attempts: 0, sentAt: Date.now() };
+    const stored: Stored = { h: this.digests(email, code, purpose)[0]!, attempts: 0, sentAt: Date.now() };
     await this.redis.set(this.key(email, purpose), JSON.stringify(stored), 'EX', LIMITS.otpTtlSeconds);
     // The code travels to the worker encrypted (SM-006): Redis never holds it in plain text. The email queue also
     // removes jobs once sent (queues.ts).
-    const sealedCode = seal(config().COOKIE_SECRET, OTP_SEAL, code);
+    const sealedCode = seal(otpKeys()[0]!, OTP_SEAL, code);
     // A deletion code keeps template 'otp' with a purpose field, so a worker still on the previous release sends it.
     await this.queues.email.add('otp', { to: email, template: 'otp', data: purpose === 'delete' ? { sealedCode, purpose } : { sealedCode } }, { priority: 1 });
     return { resendIn: LIMITS.otpResendSeconds, ...(config().DEV_EXPOSE_OTP ? { devCode: code } : {}) };
@@ -88,7 +90,8 @@ export class OtpService {
    */
   async verify(email: string, code: string, ip: string | null, { consume = true, purpose = 'sign-in' as OtpPurpose } = {}): Promise<void> {
     if (ip) await this.limits.hit(`otp:verify:ip:${ip}`, LIMITS.otpVerifyPerIpPerHour, 3600);
-    const r = String(await this.redis.eval(VERIFY_SCRIPT, 1, this.key(email, purpose), this.digest(email, code, purpose), LIMITS.otpMaxAttempts, consume ? '1' : '0'));
+    const [h, prev = ''] = this.digests(email, code, purpose);
+    const r = String(await this.redis.eval(VERIFY_SCRIPT, 1, this.key(email, purpose), h!, LIMITS.otpMaxAttempts, consume ? '1' : '0', prev));
     if (r === 'ok') return;
     if (r === 'expired') throw apiError(HttpStatus.BAD_REQUEST, 'code_expired', 'That code has expired. Ask for a new one.');
     if (r === 'locked') throw apiError(HttpStatus.BAD_REQUEST, 'too_many_attempts', 'Too many wrong tries. Ask for a new code.');
@@ -96,7 +99,7 @@ export class OtpService {
     if (left === 0) {
       // The guess that used up the last try: recorded once per code (SM-042). The address is identified by a keyed
       // hash, so the audit log can link repeated lockouts without holding the address itself.
-      await this.audit?.record('otp.lockout', { subject: `email:${hmac(config().COOKIE_SECRET, `audit:${email}`).slice(0, 24)}`, ip });
+      await this.audit?.record('otp.lockout', { subject: `email:${hmac(otpKeys()[0]!, `audit:${email}`).slice(0, 24)}`, ip });
     }
     throw apiError(HttpStatus.BAD_REQUEST, 'wrong_code', left > 0 ? `That code isn’t right. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong tries. Ask for a new code.');
   }
