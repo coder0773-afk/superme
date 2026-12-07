@@ -22,7 +22,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 
 | ID | Sev | Status | Change | Regression test | Depends on | AWS? |
 |---|---|---|---|---|---|---|
-| SM-007 | Med | Open — Approval (deletes a file) | Delete `dump.rdb`; add `*.rdb` to `.gitignore` and `.dockerignore`; disable local Redis RDB persistence | CI check: no `*.rdb` tracked | P-2 | No |
+| SM-007 | Med | Verified Fixed (locally) | Delete `dump.rdb`; add `*.rdb` to `.gitignore` and `.dockerignore`; disable local Redis RDB persistence | CI check: no `*.rdb` tracked | P-2 | No |
 | SM-029 | Low | Verified Fixed (locally; see fix log) | Guard test DB and Redis URLs (`_test` DB, local or CI host, Redis DB not 0) | Setup aborts on a non-test URL | P-1 | No |
 | SM-028 | Low | In Progress (gitleaks and `pnpm audit` gate added to CI, verified locally; ESLint, Terraform checks, tfsec or checkov and Trivy still open — approval needed per tool; see fix log) | Add ESLint, `pnpm audit`, gitleaks, `terraform fmt`/`validate`, tfsec or checkov, and Trivy to CI | Seeded secret or vulnerable dependency fails CI on a throwaway branch | P-1, P-2 | No |
 
@@ -94,7 +94,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-032 | Info | Open | Verify the CloudFront cache key for RSC and HTML, and its cookies | Staging header tests | Staging | Yes |
 | SM-040 | Low | Open — Approval (Terraform) | Separate `api` and `worker` task roles; `ANTHROPIC_API_KEY` to the worker only, `TURNSTILE_SECRET` to the API only | IAM policy simulator on staging | — | Yes |
 | SM-043 | **High** | Verified Fixed (local Docker build; first staging deploy to confirm; see fix log) | Bake `API_INTERNAL_URL=http://api:4000` into the web image (Dockerfile `ARG`/`ENV` and/or `deploy.yml --build-arg`), or proxy `/api/v1` at runtime; add a deploy smoke test through CloudFront | Routes-manifest destination check; `curl /api/v1/me` through the site (AWS #23) | — | Smoke test only |
-| SM-041 | Info | Open — Decision | Decide on customer-managed KMS keys before launch (changing the RDS key later needs a snapshot and restore) | `terraform plan` review | — | Yes |
+| SM-041 | Info | Accepted Risk (owner, 2026-12-07) | Decide on customer-managed KMS keys before launch (changing the RDS key later needs a snapshot and restore) | `terraform plan` review | — | Yes |
 
 ## Finding record fields (brief §11)
 
@@ -963,3 +963,20 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - With the original route (temporary `git show HEAD:` copy, web rebuilt, then restored and rebuilt), the edge-header test **fails**; the other two pass on both.
   - Terraform 1.17.3 on a scratchpad copy: `validate` → valid; `fmt -check -recursive` → clean.
 - **Remaining:** staging check (AWS checklist #35).
+
+### SM-007 — Redis snapshot in the repository (2026-12-07) — Verified Fixed (locally)
+
+- **Root cause:** the local `docker-compose` Redis used the default RDB persistence, a snapshot ended up in the repository folder, and nothing ignored `*.rdb`.
+- **Change (owner approved deleting the file):**
+  - `dump.rdb` (9.7 KB, untracked, never committed: the gitleaks history scan and `git log --all -- dump.rdb` show nothing) deleted.
+  - `.gitignore`: `*.rdb`. `.dockerignore`: `**/*.rdb`.
+  - `docker-compose.yml`: Redis runs with `--save "" --appendonly no`, so it never writes snapshots. Applied to the running container with `CONFIG SET save ""` (no restart); the compose setting takes effect on the next `docker compose up`.
+  - `.github/workflows/ci.yml`, `secrets` job: step "No data snapshots in the repository" fails if any `*.rdb`, `*.aof`, `*.dump`, `*.sql.gz` or `*.pgdump` file is tracked.
+  - `.git/info/exclude`: the temporary `dump.rdb` line removed (local only, not part of the diff).
+- **Commands run and results:** `git check-ignore -v dump.rdb apps/api/dump.rdb` → both matched by `.gitignore:13`; `docker compose config --quiet` → valid; running Redis `CONFIG GET save` → empty, `appendonly` → `no`; the CI step's script on this repo → passes; on a scratch repo with a force-added `x/dump.rdb` → fails and names the file.
+- **Remaining:** none locally. Anyone who copied the folder earlier should delete their copy of `dump.rdb`; its codes have long expired.
+
+### SM-041 — AWS-managed keys (2026-12-07) — Accepted Risk
+
+- **Decision:** the owner chose AWS-managed keys for launch. Encryption at rest stays on for RDS, ElastiCache, Secrets Manager and ECR. No code or Terraform change.
+- **Revisit when:** a customer or regulation needs separate key control or key audit. Changing the RDS key later needs a snapshot and restore.

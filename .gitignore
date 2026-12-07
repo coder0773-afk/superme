@@ -9,6 +9,8 @@ coverage
 !.env.example
 playwright-report
 test-results
+# Redis snapshots hold queue data, codes and addresses (SM-007)
+*.rdb
 *.tfstate
 *.tfstate.*
 .terraform

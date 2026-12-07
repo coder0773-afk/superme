@@ -29,6 +29,11 @@ jobs:
           curl -sSfLo "$f" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$f"
           echo "${GITLEAKS_SHA256}  $f" | sha256sum -c -
           tar -xzf "$f" gitleaks
+      - name: No data snapshots in the repository
+        # SM-007: Redis or database dumps hold codes, emails and profile text; gitleaks does not look inside them.
+        run: |
+          found=$(git ls-files '*.rdb' '*.aof' '*.dump' '*.sql.gz' '*.pgdump')
+          if [ -n "$found" ]; then echo "Data snapshot files are tracked:"; echo "$found"; exit 1; fi
       - name: Scan git history for secrets
         # --redact keeps secret values out of the log; a finding exits non-zero and fails the job.
         run: ./gitleaks git . --redact --no-banner --report-format json --report-path gitleaks-report.json

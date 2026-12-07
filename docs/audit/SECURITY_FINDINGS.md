@@ -23,7 +23,7 @@ Audit date: 2026-12-06. Stage 1, read-only. No application code, migrations, Ter
 | SM-004 | High | Confirmed | Client IP comes from a spoofable `X-Forwarded-For` (`trustProxy: true`) |
 | SM-005 | High | Confirmed | AI drafting can be abused for cost and denial of service: anonymous limits can be bypassed and there is no global budget |
 | SM-006 | Medium | Confirmed | Plaintext OTP codes and email addresses are kept in BullMQ job payloads, and console transport logs the code |
-| SM-007 | Medium | Confirmed | `dump.rdb` (Redis snapshot with OTP codes, emails, IPs) is in the repository root |
+| SM-007 | Medium | Confirmed — Verified Fixed (locally) | `dump.rdb` (Redis snapshot with OTP codes, emails, IPs) is in the repository root |
 | SM-008 | Medium | Confirmed gap / Potential XSS | Editor and draft-update input skip URL, email and phone validation |
 | SM-009 | Medium | Confirmed | The verified account email is published on the public profile by default, without notice |
 | SM-010 | Medium | Confirmed | Email enumeration through `consent_required` on `/auth/otp/verify` |
@@ -52,7 +52,7 @@ Audit date: 2026-12-06. Stage 1, read-only. No application code, migrations, Ter
 | SM-033 | Informational | Legal review | DPDP technical items for qualified legal review |
 | SM-039 | Medium | Confirmed config; runtime behaviour Potential | No timeouts on Redis, Postgres or HTTP in the API, so a Redis or database outage leaves requests hanging |
 | SM-040 | Low | Confirmed | API and worker share one IAM role and one set of secrets |
-| SM-041 | Informational | Confirmed | Encryption uses AWS-managed keys only; logs and SNS are not encrypted with a customer-managed key |
+| SM-041 | Informational | Accepted Risk | Encryption uses AWS-managed keys only; logs and SNS are not encrypted with a customer-managed key |
 | SM-042 | Informational | Confirmed | Audit trail covers only 4 kinds of action |
 | SM-043 | High | Confirmed (local); **Verified Fixed** locally | The production web image proxies `/api/v1` to `localhost:4000`: the rewrite destination is fixed at build time and the image is built without `API_INTERNAL_URL` |
 
@@ -228,7 +228,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-007 — Redis snapshot `dump.rdb` committed in the repository root
 
 - **Severity:** Medium. Hygiene and data-handling risk.
-- **Status:** Confirmed. Inspected read-only: key prefixes and counts only, values redacted.
+- **Status:** Confirmed. Inspected read-only: key prefixes and counts only, values redacted. **Remediation: Verified Fixed (locally)**: file deleted with owner approval, snapshots ignored by Git and Docker, local Redis persistence off, CI fails if a snapshot is tracked. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `dump.rdb` (9.7 KB, `REDIS0010`) contains:
     - BullMQ queues `drafts`, `email`, `revalidate` and `maintenance`;
@@ -657,7 +657,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-041 — Encryption uses AWS-managed keys only (Informational)
 
-- **Status:** Confirmed. No `kms_key_id` appears anywhere in `infra/terraform`.
+- **Status:** Confirmed. No `kms_key_id` appears anywhere in `infra/terraform`. **Accepted Risk (owner decision, 2026-12-07):** launch on AWS-managed keys. Revisit before storing data with stricter contractual or regulatory key-control needs; moving RDS to a customer key later needs a snapshot and restore (planned downtime).
 - **Evidence:**
   - RDS (`storage_encrypted = true`), ElastiCache at rest, Secrets Manager and ECR all use AWS-managed default keys.
   - The CloudWatch log groups (`ecs.tf:25-29`) and the SNS topic (`monitoring.tf:1`) have no KMS encryption configured.
