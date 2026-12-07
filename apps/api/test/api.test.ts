@@ -15,7 +15,8 @@ Object.assign(process.env, {
 
 const { createApp } = await import('../src/app.js');
 const { AiGateway } = await import('../src/ai/ai-gateway.js');
-const { runDraft } = await import('../src/jobs/drafts.js');
+const { runDraft, sweepStuckDrafts, STUCK_DRAFT_MS } = await import('../src/jobs/drafts.js');
+const { deleteExpired } = await import('../src/jobs/maintenance.js');
 const { resetConfig } = await import('../src/config.js');
 const { QUEUES } = await import('../src/infra/tokens.js');
 
@@ -571,5 +572,114 @@ describe('sign-in email on the profile is opt-in (SM-009)', () => {
     const p = await b.req('POST', '/me/profile/publish', { draftId: d.body.id, mode: 'link', showAccountEmail: true });
     const row = (await db.select().from(profiles).where(eq(profiles.handle, p.body.handle)))[0]!;
     expect(row.content.contact.email).toBe('clara@example.com');
+  });
+});
+
+describe('draft lifecycle (SM-026)', () => {
+  const DAY = 86400_000;
+  const expiryOf = async (id: string) => (await db.select().from(drafts).where(eq(drafts.id, id)))[0]!.expiresAt.getTime();
+  const near = (t: number, days: number) => expect(Math.abs(t - (Date.now() + days * DAY))).toBeLessThan(60_000);
+
+  it('claiming at sign-in keeps the draft 30 days; a draft started while signed in gets 30 days too', async () => {
+    const b = new Browser('192.0.2.151');
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    near(await expiryOf(d.body.id), 7);
+    await b.signIn('lifecycle-claim@example.com');
+    near(await expiryOf(d.body.id), 30);
+    const own = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    near(await expiryOf(own.body.id), 30);
+  });
+
+  it('an expired anonymous draft cannot be claimed', async () => {
+    const b = new Browser('192.0.2.152');
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await db.update(drafts).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(drafts.id, d.body.id));
+    await b.signIn('lifecycle-expired@example.com');
+    const row = (await db.select().from(drafts).where(eq(drafts.id, d.body.id)))[0]!;
+    expect(row.userId).toBeNull();
+  });
+
+  it('a repeated generate job does not overwrite a ready draft the person has edited', async () => {
+    const b = new Browser('192.0.2.153');
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    const ready = await b.req('GET', `/drafts/${d.body.id}`);
+    const edited = { ...ready.body.content, headline: 'Edited by hand' };
+    expect((await b.req('PUT', `/drafts/${d.body.id}`, { content: edited })).status).toBe(200);
+    const again = await runDraft(db, ai, { data: { draftId: d.body.id, kind: 'generate' }, attemptsMade: 0, opts: { attempts: 2 } });
+    expect(again).toBe('duplicate');
+    expect((await b.req('GET', `/drafts/${d.body.id}`)).body.content.headline).toBe('Edited by hand');
+  });
+
+  it('a re-delivered refine job does not apply its instruction twice; a retry after failure still runs', async () => {
+    const queues = app.get(QUEUES) as import('../src/infra/queues.js').Queues;
+    const b = new Browser('192.0.2.154');
+    const d = await b.req('POST', '/drafts', { story: STORY, focus: 'both' });
+    await makeReady(d.body.id);
+    expect((await b.req('POST', `/drafts/${d.body.id}/refine`, { instruction: 'Make the headline shorter' })).status).toBe(201);
+    const jobs = await queues.drafts.getJobs(['waiting', 'prioritized', 'delayed']);
+    const job = jobs.find((j) => j.data.draftId === d.body.id && j.data.kind === 'refine')!;
+    expect(job.data.queuedAt).toBeTruthy();
+    expect(job.id).toMatch(new RegExp(`^refine-${d.body.id}-\\d+$`));
+    const spy = vi.spyOn(ai, 'refine');
+    const run = () => runDraft(db, ai, { data: job.data, attemptsMade: 0, opts: { attempts: 2 } });
+    expect(await run()).toBe('ok');
+    expect(await run()).toBe('duplicate');
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+    // A failed attempt puts the draft back in the queue; the retry must run, not be taken for a duplicate.
+    expect((await b.req('POST', `/drafts/${d.body.id}/refine`, { instruction: 'Add that I speak Czech' })).status).toBe(201);
+    const j2 = (await queues.drafts.getJobs(['waiting', 'prioritized', 'delayed'])).find((j) => j.data.draftId === d.body.id && j.data.instruction === 'Add that I speak Czech')!;
+    const failing = vi.spyOn(ai, 'refine').mockRejectedValueOnce(new Error('model overloaded'));
+    await expect(runDraft(db, ai, { data: j2.data, attemptsMade: 0, opts: { attempts: 2 } })).rejects.toThrow('model overloaded');
+    expect(await runDraft(db, ai, { data: j2.data, attemptsMade: 1, opts: { attempts: 2 } })).toBe('ok');
+    expect(failing).toHaveBeenCalledTimes(2);
+    failing.mockRestore();
+    await queues.drafts.obliterate({ force: true });
+  });
+
+  it('the sweeper rescues drafts stuck queued or generating, and leaves recent ones alone', async () => {
+    const b = new Browser('192.0.2.155');
+    const mk = async () => (await b.req('POST', '/drafts', { story: STORY, focus: 'both' })).body.id as string;
+    const [lost, stuckRefine, recent] = [await mk(), await mk(), await mk()];
+    await makeReady(stuckRefine);
+    const before = (await db.select().from(drafts).where(eq(drafts.id, stuckRefine)))[0]!.content;
+    const old = new Date(Date.now() - STUCK_DRAFT_MS - 60_000);
+    // `lost`: queued since creation, its job gone. Left with the insert's microsecond timestamp on purpose.
+    await db.execute(sql`update drafts set updated_at = ${old.toISOString()}::timestamptz - interval '123 microseconds' where id = ${lost}`);
+    await db.update(drafts).set({ status: 'generating', updatedAt: old }).where(eq(drafts.id, stuckRefine));
+    expect(await sweepStuckDrafts(db)).toBeGreaterThanOrEqual(2);
+    const get = async (id: string) => (await db.select().from(drafts).where(eq(drafts.id, id)))[0]!;
+    const l = await get(lost);
+    expect(l.status).toBe('ready');
+    expect(l.content?.name).toBeTruthy();
+    expect(l.model).toBe('local-rules-fallback');
+    const r = await get(stuckRefine);
+    expect(r.status).toBe('ready');
+    expect(r.error).toMatch(/couldn’t apply/);
+    expect(r.content).toEqual(before);
+    expect((await get(recent)).status).toBe('queued');
+  });
+
+  it('cleanup deletes expired rows in batches, keeps live ones, and skips a row being claimed', async () => {
+    const owner = (await db.select({ id: users.id }).from(users).limit(1))[0]!.id;
+    await db.execute(sql`insert into drafts (story, focus, user_id, expires_at)
+      select 'expired ' || g, 'both', ${owner}, now() - interval '1 day' from generate_series(1, 1203) g`);
+    const live = (await db.insert(drafts).values({ story: 'live', focus: 'both', userId: owner, expiresAt: new Date(Date.now() + DAY) }).returning())[0]!;
+    const held = (await db.insert(drafts).values({ story: 'held', focus: 'both', userId: owner, expiresAt: new Date(Date.now() - DAY) }).returning())[0]!;
+    const c = await pool.connect();
+    try {
+      await c.query('begin');
+      await c.query('select id from drafts where id = $1 for update', [held.id]);
+      const r = await deleteExpired(db, new Date(), 500);
+      expect(r.drafts).toBeGreaterThanOrEqual(1203);
+      await c.query('commit');
+    } finally { c.release(); }
+    const left = await db.execute(sql`select count(*)::int as n from drafts where story like 'expired %'`);
+    expect(left.rows[0]).toEqual({ n: 0 });
+    expect((await db.select().from(drafts).where(eq(drafts.id, live.id))).length).toBe(1);
+    expect((await db.select().from(drafts).where(eq(drafts.id, held.id))).length).toBe(1);
+    expect((await deleteExpired(db)).drafts).toBeGreaterThanOrEqual(1); // picked up on the next run
+    expect((await db.select().from(drafts).where(eq(drafts.id, held.id))).length).toBe(0);
   });
 });

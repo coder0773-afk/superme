@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, consents, Db, drafts, eq, isNull, sql, users } from '@superme/db';
+import { and, consents, Db, drafts, eq, gt, isNull, sql, users } from '@superme/db';
+import { LIMITS } from '@superme/shared';
 import { config } from '../config.js';
 import { sha256 } from '../common/crypto.js';
 import { AuditService } from '../infra/audit.service.js';
@@ -37,8 +38,11 @@ export class AuthService {
       ]);
       let claimed = 0;
       if (anonToken) {
-        const r = await tx.update(drafts).set({ userId: user.id, anonTokenHash: null })
-          .where(and(eq(drafts.anonTokenHash, sha256(anonToken)), isNull(drafts.userId))).returning({ id: drafts.id });
+        // Only unexpired drafts can be claimed; once owned by the account they are kept for
+        // ownedDraftTtlDays from now (SM-026).
+        const now = new Date();
+        const r = await tx.update(drafts).set({ userId: user.id, anonTokenHash: null, expiresAt: new Date(now.getTime() + LIMITS.ownedDraftTtlDays * 86400_000) })
+          .where(and(eq(drafts.anonTokenHash, sha256(anonToken)), isNull(drafts.userId), gt(drafts.expiresAt, now))).returning({ id: drafts.id });
         claimed = r.length;
       }
       return { blocked: false as const, user, created, claimed };

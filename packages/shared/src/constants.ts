@@ -60,5 +60,7 @@ export const LIMITS = {
   draftsPerUserPerDay: 10,
   draftsPerAnonPerDay: 3,
   anonDraftTtlDays: 7,
+  /** Drafts owned by an account (claimed at sign-in, or started while signed in): owner decision 2026-12-07 (SM-026). */
+  ownedDraftTtlDays: 30,
   handleRedirectDays: 90
 } as const;

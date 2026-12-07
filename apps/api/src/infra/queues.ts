@@ -5,7 +5,8 @@ import { currentRequestId } from '../common/request-context.js';
 export const QUEUE = { drafts: 'drafts', email: 'email', revalidate: 'revalidate', maintenance: 'maintenance' } as const;
 
 /** `rid` on every job type: the id of the API request that queued it, for joining worker logs to it (SM-031). */
-export type DraftJob = { draftId: string; kind: 'generate' | 'refine'; instruction?: string; rid?: string };
+/** `queuedAt` (refine): when the refine was queued, so a re-delivered job can tell it already ran (SM-026). */
+export type DraftJob = { draftId: string; kind: 'generate' | 'refine'; instruction?: string; queuedAt?: string; rid?: string };
 export type EmailJob = { to: string; template: 'otp' | 'welcome' | 'account-deleted'; data: Record<string, string>; rid?: string };
 /** 'drain' (no data) carries out due rows of purge_outbox (SM-002). 'purge' with handles is the pre-outbox format,
  * still accepted so jobs queued by the previous version during a rollout are not lost. */

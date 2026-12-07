@@ -26,9 +26,10 @@ export class DraftsService {
       story, focus,
       userId: owner.userId ?? null,
       anonTokenHash: owner.userId ? null : sha256(owner.anonToken!),
-      expiresAt: new Date(Date.now() + LIMITS.anonDraftTtlDays * 86400_000)
+      expiresAt: new Date(Date.now() + (owner.userId ? LIMITS.ownedDraftTtlDays : LIMITS.anonDraftTtlDays) * 86400_000)
     }).returning())[0]!;
-    await this.queues.drafts.add('generate', { draftId: row.id, kind: 'generate' });
+    // One generate job per draft, even if this call is retried (SM-026).
+    await this.queues.drafts.add('generate', { draftId: row.id, kind: 'generate' }, { jobId: `generate-${row.id}` });
     return toDto(row);
   }
 
@@ -45,7 +46,8 @@ export class DraftsService {
     if (d.status !== 'ready' || !d.content) throw apiError(HttpStatus.CONFLICT, 'not_ready', 'The draft isn’t ready yet.');
     await this.limits.hit(`refine:${id}`, 15, 86400, 'That’s a lot of changes for one draft. Edit the fields directly instead.');
     const row = (await this.db.update(drafts).set({ status: 'queued', error: null, updatedAt: new Date() }).where(eq(drafts.id, id)).returning())[0]!;
-    await this.queues.drafts.add('refine', { draftId: id, kind: 'refine', instruction });
+    const queuedAt = row.updatedAt.toISOString();
+    await this.queues.drafts.add('refine', { draftId: id, kind: 'refine', instruction, queuedAt }, { jobId: `refine-${id}-${row.updatedAt.getTime()}` });
     return toDto(row);
   }
 

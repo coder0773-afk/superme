@@ -518,7 +518,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 
 ### SM-026 — Draft lifecycle
 
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Verified Fixed (locally).** Owned drafts are kept 30 days (owner decision, 2026-12-07); only unexpired drafts can be claimed; cleanup is batched and skips rows being claimed; a sweeper rescues stuck drafts; duplicate generate and refine jobs are ignored. See the fix log in `REMEDIATION_TRACKER.md`.
 - **Evidence:**
   - `expiresAt` is set to 7 days at creation (`drafts.service.ts:256`) and is not extended when the draft is claimed (`auth.service.ts:365`). Hourly maintenance deletes user drafts as well (`worker.ts:45-50`), unbounded in a single statement.
   - If a draft job is lost (Redis flush or failover without persistence), the draft stays `queued` forever. The client gives up after 90 seconds, and nothing re-enqueues it.

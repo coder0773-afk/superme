@@ -2,11 +2,12 @@ import 'reflect-metadata';
 import { Job, Worker } from 'bullmq';
 import { CloudFrontClient, CreateInvalidationCommand } from '@aws-sdk/client-cloudfront';
 import { Redis } from 'ioredis';
-import { createDb, drafts, lt, sessions } from '@superme/db';
+import { createDb } from '@superme/db';
 import { config } from './config.js';
 import { AiGateway } from './ai/ai-gateway.js';
 import { RedisAiBudget } from './ai/ai-budget.js';
-import { runDraft as runDraftJob } from './jobs/drafts.js';
+import { runDraft as runDraftJob, sweepStuckDrafts } from './jobs/drafts.js';
+import { deleteExpired } from './jobs/maintenance.js';
 import { drainPurgeOutbox, type Purge } from './jobs/purge.js';
 import { sendEmail } from './jobs/email.js';
 import { QUEUE, createQueues, DraftJob, EmailJob, RevalidateJob } from './infra/queues.js';
@@ -54,11 +55,12 @@ async function runRevalidate(job: Job<RevalidateJob>) {
   return drainPurgeOutbox(db, purgeNow);
 }
 
-async function runMaintenance() {
-  const now = new Date();
-  const d = await db.delete(drafts).where(lt(drafts.expiresAt, now)).returning({ id: drafts.id });
-  const s = await db.delete(sessions).where(lt(sessions.expiresAt, now)).returning({ id: sessions.id });
-  console.log(JSON.stringify({ msg: 'maintenance', expiredDrafts: d.length, expiredSessions: s.length }));
+async function runMaintenance(job: Job) {
+  // Stuck drafts every few minutes; expired rows hourly (SM-026).
+  if (job.name === 'sweep-drafts') return sweepStuckDrafts(db);
+  const r = await deleteExpired(db);
+  console.log(JSON.stringify({ msg: 'maintenance', expiredDrafts: r.drafts, expiredSessions: r.sessions }));
+  return r;
 }
 
 const workers = [
@@ -71,6 +73,7 @@ for (const w of workers) w.on('failed', (job, err) => console.error(JSON.stringi
 
 const queues = createQueues(connection);
 await queues.maintenance.upsertJobScheduler('hourly-cleanup', { every: 3600_000 }, { name: 'cleanup' });
+await queues.maintenance.upsertJobScheduler('draft-sweep', { every: 5 * 60_000 }, { name: 'sweep-drafts', opts: { removeOnComplete: true, removeOnFail: 100 } });
 // Safety net for the purge outbox (SM-002): drains even when the API's post-commit nudge was lost.
 await queues.revalidate.upsertJobScheduler('purge-drain', { every: 15_000 }, { name: 'drain', data: {}, opts: { removeOnComplete: true, removeOnFail: 100 } });
 

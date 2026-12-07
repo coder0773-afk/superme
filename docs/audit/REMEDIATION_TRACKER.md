@@ -52,7 +52,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 | SM-010 | Med | Verified Fixed (locally; see fix log) | Check the code before the consent check; identical responses for known and unknown emails | Same status and code for both | SM-003 | No |
 | SM-011 | Med | In Progress (owner chose longer secure suffix, 2026-12-07; generator verified locally; WAF rate rule follows in the Terraform batch; see fix log) | CSPRNG and longer suffix, or a token for link-only profiles; WAF 404 rate rule | Entropy unit test; enumeration rate-limited | SM-015 | WAF yes |
 | SM-025 | Low | Verified Fixed (locally; migration 0002 to run on staging first; see fix log) | Forward migration: FK on `published_version_id`, trigger blocking version `UPDATE`; conflict-safe handle and profile inserts | Concurrent publish gives 200 or 409, never 500; version `UPDATE` raises | P-3 | No |
-| SM-026 | Low | Open — Approval (expiry semantics) | Extend expiry on claim; batched cleanup; stuck-draft sweeper; refine `jobId` | Stuck draft is recovered; duplicate job ignored | — | No |
+| SM-026 | Low | Verified Fixed (locally; owner chose 30 days for owned drafts, 2026-12-07; see fix log) | Extend expiry on claim; batched cleanup; stuck-draft sweeper; refine `jobId` | Stuck draft is recovered; duplicate job ignored | — | No |
 | SM-030 | Low | Verified Fixed (locally, Playwright; "discard draft" button not added; see fix log) | Clear the create-flow `localStorage` on sign-out | e2e: key removed | — | No |
 | SM-033 | Info | Open — Legal review | Retention policy for consents and audit, processor disclosure, export scope, send the deletion email | Per legal decision | Legal | No |
 
@@ -812,3 +812,31 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Residual exposure:** a targeted attacker who solves the bot check from several addresses can block one user's sign-in for up to an hour at a time. No data is exposed and existing sessions are unaffected.
 - **Revisit if:** support reports of lockouts appear, or the audit log shows repeated `otp.lockout` rows or code requests for the same address from many IPs. The fallback then is a requester-aware per-email cap, which does not conflict with §6.1.
 - **Files changed:** this tracker and `SECURITY_FINDINGS.md` only. No code change, so no regression test.
+
+### SM-026 — Draft lifecycle (2026-12-07) — Verified Fixed (locally)
+
+- **Owner decision (2026-12-07):** a draft owned by an account is kept 30 days; anonymous drafts stay at 7.
+- **Root cause:**
+  - the 7-day expiry set at creation was never extended when a signed-in user took over the draft;
+  - claiming did not check expiry;
+  - hourly cleanup was one unbounded `DELETE` that waited on any row a sign-in was claiming;
+  - nothing recovered a draft whose job was lost (Redis failover, or a worker killed twice so BullMQ fails the job without running the fallback);
+  - a re-delivered job redid its work: generate overwrote the person's edits, refine applied its instruction twice.
+- **Change:**
+  1. **Expiry:** `LIMITS.ownedDraftTtlDays = 30`. Claiming at sign-in sets `expires_at` to 30 days from then, and only claims drafts that have not expired (`auth.service.ts`). Drafts started while signed in get 30 days (`drafts.service.ts`).
+  2. **Cleanup (`jobs/maintenance.ts`, `deleteExpired`):** batches of 500 (`FOR UPDATE SKIP LOCKED`, oldest first), at most 100 batches per run, for drafts and sessions. A row locked by a claim is skipped and picked up next run.
+  3. **Sweeper (`jobs/drafts.ts`, `sweepStuckDrafts`):** every 5 minutes (new `draft-sweep` scheduler on the maintenance queue). Drafts in `queued` or `generating` for over 15 minutes get the fallback: a refine keeps its content with the usual "couldn't apply" message; a first draft gets the rule-based version. The write happens only if the row is unchanged since it was read (compared at millisecond precision, because Postgres keeps microseconds), so a job finishing at the same moment is never overwritten. At most 100 per run.
+  4. **Duplicate jobs:** `generate` jobs get `jobId: generate-<draft>`; `refine` jobs get `jobId: refine-<draft>-<queued ms>` and carry `queuedAt`. `runDraft` returns `duplicate` without calling the model when a generate finds the draft already ready, or a refine finds it became ready after `queuedAt`. A retry after a failed attempt still runs, because the failure puts the draft back to `queued`.
+- **Compatibility:** no migration. Jobs queued by the previous version carry no `queuedAt`; such refine jobs run as before. Anonymous-draft behaviour is unchanged apart from the expiry check on claim.
+- **Files changed:** `packages/shared/src/constants.ts`; `apps/api/src/auth/auth.service.ts`, `drafts/drafts.service.ts`, `infra/queues.ts`, `jobs/drafts.ts`, `jobs/maintenance.ts` (new), `worker.ts`; `apps/api/test/api.test.ts` (6 tests).
+- **Regression tests:**
+  - Claim sets about 30 days (was 7); a draft started while signed in gets 30 days.
+  - A draft past its expiry is not claimed at sign-in.
+  - After the person edits a ready draft, a repeated generate job returns `duplicate` and the edit survives.
+  - A refine job run twice calls the model once; a failed first attempt is followed by a retry that runs.
+  - Sweeper: a draft queued since creation (microsecond timestamp kept on purpose) and a stuck refine are rescued as described; a recent queued draft is left alone.
+  - Cleanup: 1,203 expired drafts deleted in batches of 500; a live draft kept; an expired draft locked by another transaction skipped, then deleted on the next run.
+- **Commands run and results:**
+  - `apps/api` `tsc --noEmit` clean; `vitest run`: **87/87**.
+  - With the original `drafts.service.ts`, `auth.service.ts` and `jobs/drafts.ts` (temporary `git show HEAD:` copies, restored), **5 of the 6 tests fail**. The cleanup test passes either way because it calls the new `deleteExpired`. The original cleanup ran inline in `worker.ts`. To show its problem: with one expired draft locked by an open transaction, the original statement (`delete from drafts where expires_at < now()`) waited on that row until a 2-second `lock_timeout` stopped it. The new statement skipped it at once.
+- **Remaining risk:** a refine re-delivered after the person has already queued a newer refine is not detected (both see the draft `queued`); this needs a crash between the database write and job completion plus a second refine in that window. Logged as `draft.duplicate` and `draft.swept` lines for monitoring (SM-014).
