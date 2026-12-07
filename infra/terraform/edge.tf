@@ -38,6 +38,9 @@ resource "random_password" "origin_header" {
   special = false
 }
 
+# Internet-facing by design: it is CloudFront's origin. Only CloudFront addresses reach it (security.tf) and only
+# with the origin header (listener rule below).
+#trivy:ignore:AWS-0053
 resource "aws_lb" "main" {
   name                       = local.name
   load_balancer_type         = "application"

@@ -1,3 +1,6 @@
+# Not KMS-encrypted: CloudWatch alarms cannot publish to a topic using the AWS-managed SNS key, and customer-managed
+# keys were declined for launch (SM-041, accepted risk). The topic carries alarm names, not user data.
+#trivy:ignore:AWS-0095
 resource "aws_sns_topic" "alarms" { name = "${local.name}-alarms" }
 
 resource "aws_sns_topic_subscription" "email" {
@@ -268,6 +271,8 @@ resource "aws_cloudwatch_metric_alarm" "ses" {
 }
 
 # The CloudFront WAF and its metrics live in us-east-1, and an alarm can only notify a topic in its own region.
+# Same as aws_sns_topic.alarms (SM-041).
+#trivy:ignore:AWS-0095
 resource "aws_sns_topic" "alarms_us_east_1" {
   provider = aws.us_east_1
   name     = "${local.name}-alarms"

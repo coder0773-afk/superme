@@ -61,6 +61,39 @@ jobs:
       - name: Dependency audit (all, for information)
         run: pnpm audit || true
 
+  # SM-028: Terraform formatting, validation and a misconfiguration scan. No AWS credentials and no backend: nothing
+  # here can read or change state. Deliberate exceptions are marked in the code with #trivy:ignore and a reason.
+  infra:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      TRIVY_VERSION: 0.76.2
+      TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: terraform fmt
+        run: terraform -chdir=infra/terraform fmt -check -recursive
+      - name: terraform validate
+        run: |
+          terraform -chdir=infra/terraform init -backend=false -input=false
+          terraform -chdir=infra/terraform validate
+      - name: Install Trivy
+        run: |
+          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfLo "$f" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f"
+          echo "${TRIVY_SHA256}  $f" | sha256sum -c -
+          tar -xzf "$f" trivy
+      - name: Misconfiguration scan (high and critical fail)
+        run: |
+          ./trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 infra/terraform
+          ./trivy config --quiet --severity MEDIUM,LOW --exit-code 0 infra/terraform
+
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -102,6 +135,9 @@ jobs:
         run: PGPASSWORD=superme psql -h localhost -U superme -d superme -c "create database superme_test"
       - name: API integration tests
         run: pnpm --filter @superme/api test
+      - name: Web tests (production build; privacy cache, revalidate, CSP, health)
+        # Before the stack starts: these run their own web tasks and a fake API on port 4000 (SM-028).
+        run: pnpm --filter @superme/web test
       - name: Migrate and seed
         run: pnpm db:migrate && pnpm --filter @superme/api seed
       - name: Start the stack
