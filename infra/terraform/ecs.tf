@@ -199,6 +199,8 @@ resource "aws_ecs_service" "web" {
   task_definition = aws_ecs_task_definition.web.arn
   desired_count   = var.web_count
   launch_type     = "FARGATE"
+  # Time for a cold Next.js task to start before ALB health checks count against it (SM-012).
+  health_check_grace_period_seconds = 60
   network_configuration {
     subnets         = aws_subnet.private[*].id
     security_groups = [aws_security_group.app.id]

@@ -54,7 +54,9 @@ resource "aws_lb_target_group" "web" {
   target_type = "ip"
   vpc_id      = aws_vpc.main.id
   health_check {
-    path                = "/api/v1/health"
+    # Web-only liveness (SM-012): no API, database or Redis call, so a data-tier blip does not replace every web
+    # task. Deep readiness stays at /api/v1/health for alarms and the deploy smoke test.
+    path                = "/api/healthz"
     matcher             = "200"
     interval            = 15
     healthy_threshold   = 2

@@ -5,8 +5,8 @@
  * API route, including the internal `/public/*` reads the web server itself uses (sitemap: up to 50,000 rows per
  * call; profile reads), which CloudFront does not cache under `/api/*`. Browsers only need these:
  *  - auth, drafts, me: the app's own calls (lib/api.ts) and the data-export link;
- *  - health: the ALB target-group check and the deploy smoke test still use `/api/v1/health` (edge.tf,
- *    deploy.yml). Drop it once they move to a web-only check (SM-012).
+ *  - health: the deploy smoke test uses `/api/v1/health` as a deep readiness check (deploy.yml). The ALB now
+ *    checks the web-only `/api/healthz` instead (SM-012).
  * Anything else answers 404 at the web tier and never reaches the API.
  */
 export const BROWSER_API_ROUTES: ReadonlySet<string> = new Set(['auth', 'drafts', 'me', 'health']);

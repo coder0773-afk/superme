@@ -840,3 +840,21 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - `apps/api` `tsc --noEmit` clean; `vitest run`: **87/87**.
   - With the original `drafts.service.ts`, `auth.service.ts` and `jobs/drafts.ts` (temporary `git show HEAD:` copies, restored), **5 of the 6 tests fail**. The cleanup test passes either way because it calls the new `deleteExpired`. The original cleanup ran inline in `worker.ts`. To show its problem: with one expired draft locked by an open transaction, the original statement (`delete from drafts where expires_at < now()`) waited on that row until a 2-second `lock_timeout` stopped it. The new statement skipped it at once.
 - **Remaining risk:** a refine re-delivered after the person has already queued a newer refine is not detected (both see the draft `queued`); this needs a crash between the database write and job completion plus a second refine in that window. Logged as `draft.duplicate` and `draft.swept` lines for monitoring (SM-014).
+
+### SM-012 — Web health check depended on the API, database and Redis (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:** the web target group's health check was `/api/v1/health`, which Next.js forwards to the API's readiness check (`select 1` and Redis `PING`). Any data-tier blip failed every web target and ECS replaced them all, including tasks that could have kept serving cached profiles.
+- **Change:**
+  - New route `apps/web/app/api/healthz/route.ts`: `GET` and `HEAD` answer 200 `{ ok: true }` with `cache-control: no-store`, from the web process alone.
+  - `infra/terraform/edge.tf`: the web target group's `health_check.path` is `/api/healthz`.
+  - `infra/terraform/ecs.tf`: `health_check_grace_period_seconds = 60` on the web service.
+  - `/api/v1/health` stays for the deploy smoke test (`deploy.yml`) as a deep readiness check; the browser allowlist comment is updated.
+- **Files changed:** `apps/web/app/api/healthz/route.ts` (new), `apps/web/test/healthz.test.ts` (new), `apps/web/lib/browser-api.ts` (comment), `infra/terraform/edge.tf`, `infra/terraform/ecs.tf`.
+- **Infrastructure impact:** in-place updates to the target group and the web service; `terraform plan` should show only these two attributes. **Not applied.** Deploy order: the web image with the new route must be live before the health-check path changes, or every target fails its check. Apply the Terraform after the image deploy.
+- **Regression tests:** with nothing listening at the API address, `/api/healthz` answers 200 (`GET` and `HEAD`) with `no-store`; `/api/v1/health` answers 5xx in the same outage.
+- **Commands run and results:**
+  - Terraform 1.17.3 (checksum-verified install), on a copy of `infra/terraform` in the scratchpad so no lock file or `.terraform` folder enters the repo: `init -backend=false`, `validate` → valid; `fmt -check` → clean. No state, credentials or AWS calls.
+  - `apps/web` `tsc --noEmit` clean; `next build` lists `ƒ /api/healthz`.
+  - `vitest run`: the first full run after the build had 1 failure, "the share image of a private profile is not served", which timed out at 30 s. That file then passed alone (10/10), and two further full runs passed **31/31** each. This is recorded as a timing issue on the first run after a build, not caused by this change, which adds a route only.
+  - With the route removed and the web app rebuilt, the liveness test **fails**; restored and rebuilt, both tests pass.
+- **Remaining:** staging check (AWS checklist #31).
