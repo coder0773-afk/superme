@@ -8,10 +8,10 @@ resource "aws_sns_topic_subscription" "email" {
 
 locals {
   alarms = {
-    alb-5xx = { ns = "AWS/ApplicationELB", metric = "HTTPCode_Target_5XX_Count", stat = "Sum", threshold = 25, dims = { LoadBalancer = aws_lb.main.arn_suffix } }
-    alb-p95 = { ns = "AWS/ApplicationELB", metric = "TargetResponseTime", stat = "p95", threshold = 1.5, dims = { LoadBalancer = aws_lb.main.arn_suffix } }
-    db-cpu  = { ns = "AWS/RDS", metric = "CPUUtilization", stat = "Average", threshold = 70, dims = { DBInstanceIdentifier = aws_db_instance.main.identifier } }
-    db-conn = { ns = "AWS/RDS", metric = "DatabaseConnections", stat = "Maximum", threshold = 150, dims = { DBInstanceIdentifier = aws_db_instance.main.identifier } }
+    alb-5xx   = { ns = "AWS/ApplicationELB", metric = "HTTPCode_Target_5XX_Count", stat = "Sum", threshold = 25, dims = { LoadBalancer = aws_lb.main.arn_suffix } }
+    alb-p95   = { ns = "AWS/ApplicationELB", metric = "TargetResponseTime", stat = "p95", threshold = 1.5, dims = { LoadBalancer = aws_lb.main.arn_suffix } }
+    db-cpu    = { ns = "AWS/RDS", metric = "CPUUtilization", stat = "Average", threshold = 70, dims = { DBInstanceIdentifier = aws_db_instance.main.identifier } }
+    db-conn   = { ns = "AWS/RDS", metric = "DatabaseConnections", stat = "Maximum", threshold = 150, dims = { DBInstanceIdentifier = aws_db_instance.main.identifier } }
     redis-mem = { ns = "AWS/ElastiCache", metric = "DatabaseMemoryUsagePercentage", stat = "Maximum", threshold = 75, dims = { ReplicationGroupId = aws_elasticache_replication_group.main.id } }
   }
 }

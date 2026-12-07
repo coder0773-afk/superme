@@ -8,7 +8,7 @@ resource "aws_ecr_repository" "repo" {
 resource "aws_ecr_lifecycle_policy" "keep" {
   for_each   = aws_ecr_repository.repo
   repository = each.value.name
-  policy = jsonencode({ rules = [{ rulePriority = 1, description = "Keep last 30 images", selection = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 30 }, action = { type = "expire" } }] })
+  policy     = jsonencode({ rules = [{ rulePriority = 1, description = "Keep last 30 images", selection = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 30 }, action = { type = "expire" } }] })
 }
 
 resource "aws_ecs_cluster" "main" {
@@ -59,7 +59,7 @@ locals {
     { name = "DB_PASSWORD", valueFrom = "${aws_db_instance.main.master_user_secret[0].secret_arn}:password::" }
   ]
   db_url_cmd = "export DATABASE_URL=\"postgres://$DB_USER:$(node -e 'process.stdout.write(encodeURIComponent(process.env.DB_PASSWORD))')@${aws_db_instance.main.address}:5432/superme\" && exec"
-  log = { for k, g in aws_cloudwatch_log_group.app : k => { logDriver = "awslogs", options = { "awslogs-group" = g.name, "awslogs-region" = var.region, "awslogs-stream-prefix" = k } } }
+  log        = { for k, g in aws_cloudwatch_log_group.app : k => { logDriver = "awslogs", options = { "awslogs-group" = g.name, "awslogs-region" = var.region, "awslogs-stream-prefix" = k } } }
 }
 
 resource "aws_ecs_task_definition" "api" {
