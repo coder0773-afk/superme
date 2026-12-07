@@ -17,6 +17,7 @@ export function Header() {
   const path = usePathname();
   const router = useRouter();
   useEffect(() => { getMeIfSignedIn().then(setMe).catch(() => setMe({ user: null, profile: null })); }, [path]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- close the menus after client-side navigation
   useEffect(() => { setMenu(false); setDrawer(false); }, [path]);
   useEffect(() => {
     const on = () => document.body.classList.toggle('scrolled', window.scrollY > 8);

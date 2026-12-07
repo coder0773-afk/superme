@@ -34,6 +34,8 @@ export function localDraft(text: string, base?: Partial<ProfileContent>): Profil
   const lo = t.toLowerCase();
   const m = (re: RegExp): string => { const x = t.match(re); return x?.[1] ? x[1].trim() : ''; };
   const cap1 = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  // A loose builder on purpose: sanitizeDraft below validates and normalises every field before anything uses it.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const raw: Record<string, any> = { social: {}, contact: {}, location: {}, experience: [], education: [], featured: [] };
   raw.name = m(/(?:\b[Ii]'?m|\b[Ii] am|[Mm]y name is|[Tt]his is)\s+((?:[A-Z][\w.'-]+)(?:\s+[A-Z][\w.'-]+){0,2}?)(?=\s+(?:from|and|a|an|in|at|,)\b|[,.]|$)/) ||
     m(/(?:\b[Ii]'?m|\b[Ii] am|[Mm]y name is)\s+((?:[A-Z][\w.'-]+)(?:\s+[A-Z][\w.'-]+)?)/);

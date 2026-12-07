@@ -36,6 +36,7 @@ export default function Dashboard() {
   const [justPublished, setJustPublished] = useState(false);
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reads the URL after mount so the cached shell renders the same on server and client
     setJustPublished(new URLSearchParams(window.location.search).get('published') === '1');
     getMe().then((m) => { if (!m.user) router.replace('/sign-in'); else setMe(m); }).catch((e: ApiError) => setErr(e.message));
   }, [router]);

@@ -18,6 +18,10 @@ import { clearCreateFlow, CREATE_FLOW_KEY } from '@/lib/create-store';
 type Stage = 'write' | 'review' | 'verify' | 'publish';
 type Saved = { stage: Stage; story: string; focus: Focus; draftId?: string; changes?: string[] };
 const KEY = CREATE_FLOW_KEY;
+// The part of the Web Speech API used here; TypeScript's DOM lib does not include it.
+type SpeechResultEvent = { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> };
+type SpeechRec = { lang: string; continuous: boolean; interimResults: boolean; onresult: (ev: SpeechResultEvent) => void; onend: () => void; onerror: () => void; start: () => void; stop: () => void };
+type SpeechWindow = { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec; __smRec?: SpeechRec };
 const STEP_NO: Record<Stage, number> = { write: 1, review: 1, verify: 2, publish: 3 };
 const REFINE_IDEAS = ['Make it sound more personal', 'Make it more professional', 'Shorter, punchier headline', 'Highlight what I’m open to'];
 type Nudge = [typeof UserRound, string, string];
@@ -58,6 +62,7 @@ export function CreateFlow() {
   // Restore progress (story text, stage and draft) so a refresh or the email round-trip never loses work.
   useEffect(() => {
     const saved = load();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- browser-only state, read after mount so server and client first render match
     setS(saved);
     getMe().then(setMe).catch(() => setMe({ user: null, profile: null }));
     if (saved.draftId) getDraft(saved.draftId).then(setDraft).catch(() => setS({ ...saved, stage: 'write', draftId: undefined }));
@@ -133,15 +138,15 @@ export function CreateFlow() {
   };
 
   const toggleMic = () => {
-    const SR = (window as unknown as { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any }).SpeechRecognition
-      ?? (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+    const w = window as unknown as SpeechWindow;
+    const SR = w.SpeechRecognition ?? w.webkitSpeechRecognition;
     if (!SR || !s) return;
-    if (listening) { (window as any).__smRec?.stop(); return; }
-    const rec = new SR(); (window as any).__smRec = rec;
+    if (listening) { w.__smRec?.stop(); return; }
+    const rec = new SR(); w.__smRec = rec;
     rec.lang = navigator.language || 'en-US'; rec.continuous = true; rec.interimResults = false;
     const base = s.story.trim();
     let added = '';
-    rec.onresult = (ev: any) => { for (let i = ev.resultIndex; i < ev.results.length; i++) if (ev.results[i].isFinal) added += ' ' + ev.results[i][0].transcript.trim(); update({ story: (base + added).slice(0, LIMITS.storyMax) }); };
+    rec.onresult = (ev) => { for (let i = ev.resultIndex; i < ev.results.length; i++) if (ev.results[i].isFinal) added += ' ' + ev.results[i][0].transcript.trim(); update({ story: (base + added).slice(0, LIMITS.storyMax) }); };
     rec.onend = () => setListening(false);
     rec.onerror = () => setListening(false);
     rec.start(); setListening(true);
@@ -159,18 +164,20 @@ export function CreateFlow() {
 
   const stage: Stage = s.stage === 'verify' && me.user ? 'publish' : s.stage;
   const n = STEP_NO[stage];
-  const Dock = ({ onNext, label, ai, back }: { onNext: () => void; label: string; ai?: boolean; back?: Stage }) => (
+  // Render helpers, called as functions (not <Components/>): a component declared inside render is a new type on every
+  // render, so React would remount its DOM each time (restarting the orb animation, dropping focus from the Stop button).
+  const dock = ({ onNext, label, ai, back }: { onNext: () => void; label: string; ai?: boolean; back?: Stage }) => (
     <div className="onb-dock"><div className="onb-dock-in">
       {back && <button className="circ" onClick={() => go(back)} aria-label="Back"><ArrowLeft /></button>}
       <button className={`dock-btn ${ai ? 'dock-ai' : ''}`} onClick={onNext} disabled={!!busy}><span className="dock-l">{ai && <Orb size={20} mono="#fff" />}{label}</span><span className="dock-n" aria-label={`Step ${n} of 3`}>{n}/3</span></button>
     </div></div>
   );
-  const Drafting = () => busy === 'draft' || busy === 'refine' ? (
+  const drafting = () => busy === 'draft' || busy === 'refine' ? (
     <div className="drafting" role="status" aria-live="polite"><div className="drafting-inner"><Orb size={132} animate mono="rgba(255,255,255,.92)" />
       <h3>{busy === 'draft' ? 'Generating your profile' : 'Updating your draft'}</h3><p>{DRAFT_MSGS[msgI]}</p>
       <button className="btn btn-glass" onClick={() => { stopped.current = true; setBusy(false); }}>Stop</button></div></div>
   ) : null;
-  const ErrBox = () => err ? <div className="err-box mt-16" role="alert"><CircleAlert /><span>{err}</span></div> : null;
+  const errBox = () => err ? <div className="err-box mt-16" role="alert"><CircleAlert /><span>{err}</span></div> : null;
 
   /* ---------- Step 1a: tell your story ---------- */
   if (stage === 'write') {
@@ -193,7 +200,7 @@ export function CreateFlow() {
             </div>
           </div>
           {!me?.user && <Turnstile key={botKey} action="draft" onToken={onBotToken} />}
-          <ErrBox />
+          {errBox()}
         </div><aside className="write-side">
           <div className="nudges"><span className="small muted">Not sure what to write? Tap to add:</span>
             <div className="chip-row mt-8">{nudges.map(([I, l, st]) => <button className="chip" key={l} onClick={() => addNudge(st)}><I />{l}</button>)}</div></div>
@@ -203,8 +210,8 @@ export function CreateFlow() {
             : <button className="btn btn-quiet mt-16" onClick={() => update({ story: EXAMPLE_STORY })}>Not sure how? Fill with an example</button>}
           <p className="xs subtle mt-16"><Lock size={12} /> Your story is used only to draft your profile and is deleted after you publish, or after 7 days.</p>
         </aside></div>
-        <Dock onNext={generate} label="Generate my profile" ai />
-        <Drafting />
+        {dock({ onNext: generate, label: 'Generate my profile', ai: true })}
+        {drafting()}
       </div></div>
     );
   }
@@ -227,14 +234,14 @@ export function CreateFlow() {
               <div className="suggest-chips">{REFINE_IDEAS.map((r) => <button type="button" key={r} onClick={() => setRefineText((t) => (t.trim() ? t.trim() + ' ' : '') + r + '.')}><Plus />{r}</button>)}</div>
               <button className="btn btn-ai mt-16" style={{ width: '100%' }} onClick={() => refine(refineText)} disabled={!!busy}><Orb size={18} mono="#fff" />Update my draft</button>
               {(s.changes ?? []).length > 0 && <div className="changes mt-16"><div className="xs subtle">Changes so far</div>{s.changes!.slice(-4).map((x, i) => <div className="change" key={i}><Check /><span>{x}</span></div>)}</div>}
-              <ErrBox />
+              {errBox()}
             </div>
             <button className="btn btn-ghost" onClick={() => go('write')}><Pencil />Rewrite my story</button>
             <button className="btn btn-ghost" onClick={startOver} disabled={!!busy}><RotateCcw />Start over</button>
           </aside>
         </div>
-        <Dock onNext={() => go(me.user ? 'publish' : 'verify')} label={me.user ? 'Continue to publish' : 'Looks good, continue'} back="write" />
-        <Drafting />
+        {dock({ onNext: () => go(me.user ? 'publish' : 'verify'), label: me.user ? 'Continue to publish' : 'Looks good, continue', back: 'write' })}
+        {drafting()}
       </div></div>
     );
   }
@@ -273,11 +280,11 @@ export function CreateFlow() {
             <span>Show my sign-in email (<b>{me.user.email}</b>) on my profile so people can contact me</span></label>
         )}
         <p className="small muted mt-16">Your link will look like <b>{SITE_HOST}/{previewId}-4k2q9xm7</b>. You can hide your location, contact details or any section later.</p>
-        <ErrBox />
+        {errBox()}
       </div>
       <div className="card pad-lg"><span className="label">Preview</span><div className="preview-frame mt-8"><div className="inner"><ProfileView id={previewId} content={showAccountEmail && !c.contact.email && me.user?.email ? { ...c, contact: { ...c.contact, email: me.user.email } } : c} coverSeed={0} preview /></div></div></div>
       </div>
-      <Dock onNext={publish} label={busy === 'publish' ? 'Publishing…' : 'Publish my identity'} back="review" />
+      {dock({ onNext: publish, label: busy === 'publish' ? 'Publishing…' : 'Publish my identity', back: 'review' })}
     </div></div>
   );
 }

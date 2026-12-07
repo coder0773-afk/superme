@@ -24,7 +24,7 @@ The code, tests, CI and Terraform are in the state the audit asked for. What sta
 | No unbounded OTP or AI abuse paths | ⚠ Locally ✅; WAF thresholds unmeasured | App limits, Turnstile fail-closed, AI daily budget; WAF starts in Count mode on staging (#34) |
 | No plaintext authentication secrets | ✅ | HMAC-only codes, sealed codes in jobs, hashed session and draft tokens, dedicated OTP key |
 | Deployment and rollback documented | ✅ Documented; ❌ not rehearsed | `docs/ops/ROLLBACK.md`, reviewed Infra workflow, app-only Deploy; rehearsal #13, #39 |
-| All critical regression tests pass | ✅ 2026-12-07 | API 113/113 (12 files), web 38/38 (8 files), shared 15/15, Playwright 10/10 (desktop and mobile), deploy-safety scripts 5/5 |
+| All critical regression tests pass | ✅ 2026-12-07 (ESLint added 2026-12-08: clean, in CI) | API 113/113 (12 files), web 38/38 (8 files), shared 15/15, Playwright 10/10 (desktop and mobile), deploy-safety scripts 5/5 |
 | Remaining risks and live-AWS gaps documented | ✅ | `AWS_DEPLOYMENT_VERIFICATION.md` (39 checks), this file |
 
 ## What must happen before launch
@@ -52,7 +52,6 @@ The code, tests, CI and Terraform are in the state the audit asked for. What sta
 
 - **SM-032:** CloudFront cache key for RSC and HTML responses (staging header checks, #17).
 - **SM-035, SM-036, SM-038:** draft polling, pool sizing and worker scaling need staging load numbers before any change. This follows the rule not to optimise without a measurement.
-- **ESLint is not configured** (the root `lint` script checks nothing). Recommended as a separate change; strict `tsc` runs in CI meanwhile.
 - **Infra role:** `AdministratorAccess` behind required reviewers; narrow it after the first applies show which actions are used.
 - **From the IaC scan:** CloudFront access logs and VPC flow logs (cost decision).
 

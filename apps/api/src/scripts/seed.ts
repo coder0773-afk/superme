@@ -38,10 +38,10 @@ if (existing) {
   await db.transaction(async (tx) => {
     const u = (await tx.insert(users).values({ email: 'example-profile@superme.invalid' }).returning())[0]!;
     const vis = defaultVisibility();
-    let p = (await tx.insert(profiles).values({ userId: u.id, handle: HANDLE, mode: 'indexed', content, visibility: vis, coverSeed: 3 }).returning())[0]!;
+    const p = (await tx.insert(profiles).values({ userId: u.id, handle: HANDLE, mode: 'indexed', content, visibility: vis, coverSeed: 3 }).returning())[0]!;
     await tx.insert(handles).values({ handle: HANDLE, profileId: p.id });
     const v = (await tx.insert(profileVersions).values({ profileId: p.id, content, visibility: vis, source: 'seed' }).returning())[0]!;
-    p = (await tx.update(profiles).set({ publishedVersionId: v.id, publishedAt: new Date() }).where(eq(profiles.id, p.id)).returning())[0]!;
+    await tx.update(profiles).set({ publishedVersionId: v.id, publishedAt: new Date() }).where(eq(profiles.id, p.id));
   });
   console.log(`example profile created at /${HANDLE}`);
 }

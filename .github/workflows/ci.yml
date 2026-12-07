@@ -131,6 +131,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm -r build
       - run: pnpm -r typecheck
+      - name: Lint (ESLint, no warnings allowed)
+        run: pnpm lint
       - name: Unit tests (shared)
         run: pnpm --filter @superme/shared test
       - name: Create test database

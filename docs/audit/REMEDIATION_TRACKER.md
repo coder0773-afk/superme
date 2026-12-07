@@ -24,7 +24,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 |---|---|---|---|---|---|---|
 | SM-007 | Med | Verified Fixed (locally) | Delete `dump.rdb`; add `*.rdb` to `.gitignore` and `.dockerignore`; disable local Redis RDB persistence | CI check: no `*.rdb` tracked | P-2 | No |
 | SM-029 | Low | Verified Fixed (locally; see fix log) | Guard test DB and Redis URLs (`_test` DB, local or CI host, Redis DB not 0) | Setup aborts on a non-test URL | P-1 | No |
-| SM-028 | Low | Fixed — Pending Verification (secret scan, dependency audit, image scan, Terraform checks and web tests in CI; ESLint deferred, see fix log) | Add ESLint, `pnpm audit`, gitleaks, `terraform fmt`/`validate`, tfsec or checkov, and Trivy to CI | Seeded secret or vulnerable dependency fails CI on a throwaway branch | P-1, P-2 | No |
+| SM-028 | Low | Fixed — Pending Verification (secret scan, dependency audit, image scan, Terraform checks and web tests and ESLint in CI; see fix logs) | Add ESLint, `pnpm audit`, gitleaks, `terraform fmt`/`validate`, tfsec or checkov, and Trivy to CI | Seeded secret or vulnerable dependency fails CI on a throwaway branch | P-1, P-2 | No |
 
 ### Phase B — Critical privacy (release blocker)
 
@@ -1102,3 +1102,19 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Measurement after (same test, same build process):** **0** browser API calls per anonymous profile view, desktop and mobile. The test now asserts 0, so a regression fails CI.
 - **Tests:** `apps/api/test/api.test.ts` "signed-in hint cookie": set at sign-in (value `1`, not HttpOnly, with a lifetime; the session cookie stays HttpOnly), added for an older session on `/me`, not re-sent when present, worthless on its own (401), cleared on sign-out. API **112/112**. Playwright **10/10**, including the owner bar after publishing and sign-out/sign-in.
 - **Not measured here:** origin request rate and API p95 under real traffic; on staging compare ALB request count for `/api/v1/me` against profile page views (PERFORMANCE_REPORT). Signed-in visitors browsing other people's profiles still make the calls, by design (they need the header menu).
+
+### SM-028 (part 4) — ESLint (2026-12-08) — Verified locally, first CI run pending
+
+- **Root cause:** no package defined `lint`, so the root `pnpm -r lint` checked nothing.
+- **Change:**
+  - Root dev dependencies, exact versions: `eslint` 10.16.0, `@eslint/js` 10.0.1, `typescript-eslint` 8.74.0, `eslint-plugin-react-hooks` 7.1.1, `@next/eslint-plugin-next` 16.4.6, `globals` 17.14.0. The lockfile gains their dependency tree; no existing package changed version (Next.js stays 16.4.6; its lockfile key now lists `@babel/core` as a resolved optional peer).
+  - `eslint.config.mjs` (flat config, whole repo): JS and typescript-eslint recommended everywhere; React hooks and Next.js (recommended, core-web-vitals) rules for `apps/web`. It ignores build output and the applied SQL migrations.
+  - Root `pnpm lint` = `eslint . --max-warnings 0`; CI `test` job runs it after typecheck.
+- **First run found 20 problems (19 errors, 1 warning), resolved as follows:**
+  - **Real defect, fixed:** `apps/web/app/create/create-flow.tsx` declared `Dock`, `Drafting` and `ErrBox` as components inside render. Each render made new component types, so React remounted their DOM, restarting the drafting animation every 2.2 s and dropping focus from its Stop button. They are now render helpers called as functions; markup unchanged.
+  - **Typed instead of `any`:** the Web Speech API in `create-flow.tsx` (six `any`s) now has a small local type.
+  - **Dead assignment removed:** `apps/api/src/scripts/seed.ts` reassigned `p` and never read it.
+  - **Kept, with an inline reason on each disable:** three `set-state-in-effect` (browser-only state read after mount to avoid hydration mismatch; closing menus on navigation), `no-img-element` in `Avatar.tsx` (`next/image` would make the server fetch user-supplied photo URLs, an SSRF path), and the loose `raw` builder in `packages/shared/src/local-draft.ts` (validated by `sanitizeDraft` before use).
+- **Not added:** `eslint-plugin-security`, named in the original remediation. Its main rules (`detect-object-injection`, `detect-non-literal-fs-filename`) are pattern matches with a high false-positive rate in typed code; the security properties are covered by the regression suites instead. It can be revisited.
+- **Commands run and results:** `pnpm lint` exit 0 (0 problems); `pnpm -r typecheck` clean in all four packages; `next build` OK; Playwright **10/10** (create, verify, publish, edit and start-over flows, desktop and mobile); shared **15/15**.
+- **Remaining:** confirm the lint step on the first GitHub run.
