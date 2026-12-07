@@ -62,7 +62,7 @@ Phases follow CLAUDE.md §3. Each fix is a small, separate change with its own r
 |---|---|---|---|---|---|---|
 | SM-012 | Med | Fixed — Pending Verification (route and test verified locally; Terraform validated, not applied; staging check AWS #31; see fix log) | Web-only `/healthz`; point the ALB at it; health-check grace period | API down, and the web health check and cached profiles still serve | — | Yes |
 | SM-013 | Med | Fixed — Pending Verification (heartbeat and check script verified locally; Terraform validated, not applied; staging check AWS #32; see fix log) | ECS `healthCheck` for the API; worker heartbeat plus `healthCheck` | Heartbeat fails when Redis is closed | — | Yes |
-| SM-014 | Med | Open — Approval (Terraform) | Metric filters and alarms: job failures, revalidate failures, queue age, AI fallback, SES bounces, WAF blocks; runbook with owners | Forced failure in staging raises an alarm | SM-031 | Yes |
+| SM-014 | Med | Fixed — Pending Verification (queue stats verified locally; alarms validated, not applied; owners to assign in docs/ops/ALERTS.md; staging check AWS #33; see fix log) | Metric filters and alarms: job failures, revalidate failures, queue age, AI fallback, SES bounces, WAF blocks; runbook with owners | Forced failure in staging raises an alarm | SM-031 | Yes |
 | SM-015 | Med | Fixed — Pending Verification (allowlist verified locally; `/health` stays reachable until SM-012; see fix log) | Restrict the browser rewrite to an allowlist (`auth`, `drafts`, `me`); keep `/public` and `/health` internal | `/api/v1/public/sitemap` from the browser gives 404; the sitemap page works | — | No |
 | SM-018 | Low | Verified Fixed (locally; staging: real widget hostname and action, AWS #27; see fix log) | Turnstile: fail-closed policy in production, check `hostname` and `action` | Mocked 5xx and hostname mismatch | — | No |
 | SM-019 | Low | Fixed — Pending Verification (absolute lifetime and `__Host-` cookie verified locally; re-authentication for export and delete awaits a product decision; see fix log) | Absolute session lifetime; re-authentication for export and delete; `__Host-` cookie (migration path) | Old session rejected despite activity | — | No |
@@ -884,3 +884,40 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - Terraform 1.17.3 on a scratchpad copy: `validate` → valid; `fmt -check` → clean.
 - **Not verified here:** removal of the heartbeat on a real SIGTERM. On Windows, Git Bash's `kill -TERM` ends Node without running its signal handler (exit 143, no "shutting down" line), so the file stayed until it went stale. The removal itself is covered by the unit test; the SIGTERM path is checked on staging (AWS checklist #32).
 - **Remaining:** the Dockerfile's `HEALTHCHECK` still probes port 4000, which is wrong for the worker if the image is run outside ECS (for example with Docker Compose). ECS ignores it. Alarms on task restarts and queue age come with SM-014.
+
+### SM-014 — Missing alarms for queues, invalidation, AI, SES and WAF (2026-12-07) — Fixed, Pending Verification
+
+- **Root cause:** `monitoring.tf` alarmed only on ALB errors and latency, RDS CPU and connections, Redis memory, the AI budget (SM-005) and stuck purges (SM-002). Nothing reported queue backlogs, a dead worker, failing email jobs, lost drafts, crashing tasks, SES reputation or WAF blocks, and no runbook said what to do.
+- **Change:**
+  - **Worker (`apps/api/src/jobs/queue-stats.ts`, `worker.ts`):** every 60 s, one JSON line per queue: `{"msg":"queue.stats","queue","waiting","active","delayed","failed","oldestWaitingS"}`. Counts and timestamps only, no job data. A failed snapshot logs `queue.stats_failed` and never stops the worker.
+  - **Terraform (`infra/terraform/monitoring.tf`):**
+
+    | Alarm | Source | Fires when |
+    |---|---|---|
+    | `queue-age-{email,drafts,revalidate}` | `queue.stats` → `QueueOldestWaitingSeconds` by `Queue` | oldest ready job over 120 / 300 / 300 s |
+    | `worker-silent` | `queue.stats` for `email` → `WorkerStatsReported` | none for 10 min (missing data breaches: a dead-man switch) |
+    | `job-failed-{email,drafts,revalidate}` | `job.failed` → `JobAttemptsFailed` by `Queue` | over 3 / 10 / 10 failed attempts in 5 min |
+    | `draft-fallback` | `draft.fallback` | over 10 in 15 min |
+    | `draft-swept` | `draft.swept` (SM-026) | any |
+    | `heartbeat-write` | `heartbeat.write_failed` (SM-013) | any |
+    | `ecs-tasks-{web,api,worker}` | Container Insights `RunningTaskCount` | below the service floor for 10 min |
+    | `ses-bounce-rate`, `ses-complaint-rate` | `AWS/SES` reputation | over 3% / 0.05% (AWS reviews at 5% / 0.1%) |
+    | `waf-blocked` | `AWS/WAFV2` `BlockedRequests`, us-east-1 | over 1,000 in 5 min |
+
+    - A second SNS topic and email subscription in us-east-1, because an alarm can only notify a topic in its own region and the CloudFront WAF's metrics live there.
+    - Each alarm description links to its runbook section.
+  - **Runbook (`docs/ops/ALERTS.md`, new):** every alarm, old and new, with severity (P1 to P3) and first response. The Owner column is left as "_assign_": I have not invented names.
+- **Files changed:** `apps/api/src/jobs/queue-stats.ts` (new), `apps/api/src/worker.ts`, `apps/api/test/queue-stats.test.ts` (new, 4 tests), `infra/terraform/monitoring.tf`, `docs/ops/ALERTS.md` (new).
+- **Infrastructure impact:** new metric filters, alarms, one SNS topic and subscription (us-east-1). No existing resource changes. **Not applied.** The new subscription sends a confirmation email that someone must accept. Log-metric alarms only see data from the first `queue.stats` line on, so deploy the worker image before relying on them. `ecs-tasks-*` may fire once on a new environment before Container Insights has data.
+- **Regression tests:**
+  - Counts and oldest-ready-job age, with waiting, prioritized and delayed jobs (delayed jobs counted, not aged).
+  - An empty queue, or one with only delayed jobs, reports age 0.
+  - Each line is flat JSON with exactly the expected numeric fields, and contains nothing from job data (an email address and sealed code in the job are absent).
+  - Against an unreachable Redis, the snapshot logs `queue.stats_failed` and does not throw.
+- **Commands run and results:**
+  - `apps/api` `tsc` clean; `vitest run`: **96/96** (10 files). The 4 new tests cover new code, so there is no "before" run.
+  - The real worker on the local stack printed one `queue.stats` line per queue within 5 seconds.
+  - Terraform 1.17.3 on a scratchpad copy: `validate` → valid; `fmt -check` → clean.
+  - Every `ALERTS.md#…` link in `monitoring.tf` checked against the runbook's headings and anchors: all resolve.
+- **Not verifiable here:** that the metric filter patterns extract the values (needs `aws logs test-metric-filter` or real logs), and that alarms fire and notify. Both are AWS checklist #33. `terraform validate` cannot catch API-side rules; one known rule is respected: a filter with `dimensions` must not set `default_value`.
+- **Remaining:** assign alarm owners before launch. Alerts on API-side events (for example `purge.nudge_failed`) are not added: the outbox recovers on its own and `purge-stuck` covers persistent failure.

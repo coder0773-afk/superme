@@ -9,6 +9,7 @@ import { RedisAiBudget } from './ai/ai-budget.js';
 import { runDraft as runDraftJob, sweepStuckDrafts } from './jobs/drafts.js';
 import { deleteExpired } from './jobs/maintenance.js';
 import { startHeartbeat } from './jobs/heartbeat.js';
+import { startQueueStats } from './jobs/queue-stats.js';
 import { drainPurgeOutbox, type Purge } from './jobs/purge.js';
 import { sendEmail } from './jobs/email.js';
 import { QUEUE, createQueues, DraftJob, EmailJob, RevalidateJob } from './infra/queues.js';
@@ -81,9 +82,13 @@ await queues.revalidate.upsertJobScheduler('purge-drain', { every: 15_000 }, { n
 // Liveness for ECS (SM-013): only while Redis answers and every consumer is running.
 const heartbeat = startHeartbeat(async () => (await connection.ping()) === 'PONG' && workers.every((w) => w.isRunning()));
 
+// Queue depth and age for CloudWatch alarms (SM-014); also the dead-man signal that the worker is running.
+const stats = startQueueStats([queues.drafts, queues.email, queues.revalidate, queues.maintenance]);
+
 const shutdown = async () => {
   console.log('worker shutting down');
   heartbeat.stop();
+  stats.stop();
   await Promise.allSettled(workers.map((w) => w.close()));
   await Promise.allSettled(Object.values(queues).map((q) => q.close()));
   await pool.end();

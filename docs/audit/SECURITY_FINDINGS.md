@@ -348,7 +348,7 @@ Performance findings SM-034 to SM-038 are in `PERFORMANCE_REPORT.md`.
 ### SM-014 — Missing alarms for queues, invalidation, AI, SES and WAF
 
 - **Severity:** Medium.
-- **Status:** Confirmed.
+- **Status:** Confirmed. **Remediation: Fixed — Pending Verification.** The worker logs queue depth and age every minute; Terraform adds alarms for queue age, a silent worker, failed jobs, draft fallbacks and rescues, ECS task counts, SES reputation and WAF blocks, with a runbook in `docs/ops/ALERTS.md`. Validated but not applied; alarm owners still to be assigned. See the fix log in `REMEDIATION_TRACKER.md` and AWS checklist #33.
 - **Evidence:**
   - `monitoring.tf` alarms only on ALB 5xx and p95, RDS CPU and connections, and Redis memory.
   - Job failures are `console.error` lines only (`worker.ts:58`). There are no metric filters.
