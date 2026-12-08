@@ -14,6 +14,9 @@ Terraform in `terraform/` creates one environment per workspace (`staging`, `pro
 
 ## First-time setup
 
+A step-by-step, tick-box version of this section for staging is in `docs/ops/STAGING_SETUP.md`.
+
+
 1. Create an S3 bucket for Terraform state and a Route 53 hosted zone for your domain. The state holds the Redis password, the cookie and revalidate secrets and the CloudFront origin secret in plain text, so lock the bucket down (SM-024):
    - versioning on; default encryption on (SSE-S3 or SSE-KMS); Block Public Access on all four settings; object ownership "bucket owner enforced" (no ACLs);
    - a bucket policy that denies requests without TLS (`aws:SecureTransport = false`) and allows access only to the deploy role and the named administrators (deny everyone else with `aws:PrincipalArn` not in that list);
@@ -34,7 +37,7 @@ Terraform in `terraform/` creates one environment per workspace (`staging`, `pro
    ```
 5. Put the third-party keys into the `superme-<env>/app` secret: `ANTHROPIC_API_KEY` and `TURNSTILE_SECRET`.
 6. Ask AWS to move SES out of the sandbox for your account in ap-south-1, or OTP emails only reach verified addresses.
-7. Seed the example profile once by running the `migrate` task with the command `node dist/scripts/seed.js`.
+7. Seed the example profile once by running the `migrate` task with its command's script swapped for `dist/scripts/seed.js`. The container runs through `sh -c` with a prefix that sets `DATABASE_URL`, so a bare `node dist/scripts/seed.js` override would not work; the exact commands are in `docs/ops/STAGING_SETUP.md` (step 7d).
 
 After that, run the Deploy workflow by hand (Actions → Deploy → Run workflow) to release to staging: build and scan images → task definitions → migrations → roll out → smoke test. Pushes to `main` do not deploy. Once staging is stable you may restore automatic staging deploys by adding `push: { branches: [main] }` to the workflow's `on:`. Run it from `main` with `environment=production` to promote. A commit that changes infrastructure is refused by Deploy until it has been applied with the Infra workflow (reviewed plan). Rollback and both workflows: `docs/ops/ROLLBACK.md`.
 
