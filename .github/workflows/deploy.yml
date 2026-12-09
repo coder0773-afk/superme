@@ -115,10 +115,12 @@ jobs:
         working-directory: infra/terraform
         run: |
           CLUSTER=$(terraform output -raw ecs_cluster)
-          SUBNETS=$(terraform output -json private_subnets | jq -r 'join(",")')
+          # Where the services run: private subnets behind NAT, or public subnets with a public IP (nat_gateway = false).
+          SUBNETS=$(terraform output -json task_subnets | jq -r 'join(",")')
+          PUBLIC_IP=$(terraform output -raw task_assign_public_ip)
           SG=$(terraform output -raw app_security_group)
           ARN=$(aws ecs run-task --cluster $CLUSTER --task-definition superme-$ENV-migrate --launch-type FARGATE \
-            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG]}" --query 'tasks[0].taskArn' --output text)
+            --network-configuration "awsvpcConfiguration={subnets=[$SUBNETS],securityGroups=[$SG],assignPublicIp=$PUBLIC_IP}" --query 'tasks[0].taskArn' --output text)
           aws ecs wait tasks-stopped --cluster $CLUSTER --tasks $ARN
           CODE=$(aws ecs describe-tasks --cluster $CLUSTER --tasks $ARN --query 'tasks[0].containers[0].exitCode' --output text)
           test "$CODE" = "0" || { echo "migration failed"; exit 1; }

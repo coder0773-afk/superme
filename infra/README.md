@@ -16,6 +16,7 @@ Terraform in `terraform/` creates one environment per workspace (`staging`, `pro
 
 A step-by-step, tick-box version of this section for staging is in `docs/ops/STAGING_SETUP.md`.
 
+**Low-cost staging without a domain.** `envs/staging.tfvars` sets `domain = ""` and `nat_gateway = false`. The site is then served on CloudFront's own `https://<id>.cloudfront.net` address, with an HTTP hop from CloudFront to the load balancer that still requires CloudFront's addresses and the secret header. Sign-in email comes from one verified address (`ses_sender_email`). The app tasks run in the public subnets with a public IP, and the database and Redis stay private. Steps 1 and 3 below then need no hosted zone or domain values. Production refuses this mode: `variables.tf` validations require a domain and NAT, and `tests/environment_modes.tftest.hcl` checks both modes (`terraform test`, mock provider, no AWS access).
 
 1. Create an S3 bucket for Terraform state and a Route 53 hosted zone for your domain. The state holds the Redis password, the cookie and revalidate secrets and the CloudFront origin secret in plain text, so lock the bucket down (SM-024):
    - versioning on; default encryption on (SSE-S3 or SSE-KMS); Block Public Access on all four settings; object ownership "bucket owner enforced" (no ACLs);

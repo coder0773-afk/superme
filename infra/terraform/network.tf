@@ -3,6 +3,12 @@ data "aws_availability_zones" "available" { state = "available" }
 locals {
   name = "superme-${var.env}"
   azs  = slice(data.aws_availability_zones.available.names, 0, 2)
+  # Where the ECS tasks run (nat_gateway, variables.tf). Without NAT they need the public subnets and a public IP to
+  # reach ECR, Secrets Manager, SES and the third-party APIs; inbound traffic is still limited by the app security
+  # group to the load balancer and the other tasks.
+  task_subnets          = var.nat_gateway ? aws_subnet.private[*].id : aws_subnet.public[*].id
+  task_assign_public_ip = !var.nat_gateway
+  nat_count             = var.nat_gateway ? (var.env == "production" ? 2 : 1) : 0
 }
 
 resource "aws_vpc" "main" {
@@ -32,13 +38,13 @@ resource "aws_subnet" "private" {
 }
 
 resource "aws_eip" "nat" {
-  count  = var.env == "production" ? 2 : 1
+  count  = local.nat_count
   domain = "vpc"
 }
 
-# Production gets a NAT gateway per AZ; staging shares one to save cost.
+# Production gets a NAT gateway per AZ; staging shares one to save cost, or has none (nat_gateway = false).
 resource "aws_nat_gateway" "main" {
-  count         = var.env == "production" ? 2 : 1
+  count         = local.nat_count
   allocation_id = aws_eip.nat[count.index].id
   subnet_id     = aws_subnet.public[count.index].id
 }
@@ -57,12 +63,16 @@ resource "aws_route_table_association" "public" {
   route_table_id = aws_route_table.public.id
 }
 
+# Without NAT the private subnets (database and Redis only) have no route out at all.
 resource "aws_route_table" "private" {
   count  = 2
   vpc_id = aws_vpc.main.id
-  route {
-    cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.main[min(count.index, length(aws_nat_gateway.main) - 1)].id
+  dynamic "route" {
+    for_each = local.nat_count > 0 ? [1] : []
+    content {
+      cidr_block     = "0.0.0.0/0"
+      nat_gateway_id = aws_nat_gateway.main[min(count.index, local.nat_count - 1)].id
+    }
   }
 }
 
@@ -72,10 +82,10 @@ resource "aws_route_table_association" "private" {
   route_table_id = aws_route_table.private[count.index].id
 }
 
-# Keep S3 traffic off the NAT gateway.
+# Keep S3 traffic (ECR image layers) off the NAT gateway and the internet: wherever the tasks run.
 resource "aws_vpc_endpoint" "s3" {
   vpc_id            = aws_vpc.main.id
   service_name      = "com.amazonaws.${var.region}.s3"
   vpc_endpoint_type = "Gateway"
-  route_table_ids   = aws_route_table.private[*].id
+  route_table_ids   = var.nat_gateway ? aws_route_table.private[*].id : concat(aws_route_table.private[*].id, [aws_route_table.public.id])
 }

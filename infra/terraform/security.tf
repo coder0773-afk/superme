@@ -13,11 +13,12 @@ resource "aws_security_group" "alb" {
 
 resource "aws_vpc_security_group_ingress_rule" "alb_from_cloudfront" {
   security_group_id = aws_security_group.alb.id
-  description       = "HTTPS from CloudFront origin-facing addresses only"
+  description       = "From CloudFront origin-facing addresses only"
   ip_protocol       = "tcp"
-  from_port         = 443
-  to_port           = 443
-  prefix_list_id    = data.aws_ec2_managed_prefix_list.cloudfront.id
+  # 443 with a domain; 80 without one (edge.tf, aws_lb_listener.http).
+  from_port      = local.custom_domain ? 443 : 80
+  to_port        = local.custom_domain ? 443 : 80
+  prefix_list_id = data.aws_ec2_managed_prefix_list.cloudfront.id
 }
 
 resource "aws_vpc_security_group_egress_rule" "alb_to_web" {
@@ -80,7 +81,7 @@ resource "aws_vpc_security_group_egress_rule" "app_redis" {
   referenced_security_group_id = aws_security_group.data.id
 }
 
-# HTTPS out through the NAT gateway: Anthropic, Cloudflare Turnstile, and the AWS APIs (SES, CloudFront, ECR, Secrets
+# HTTPS out (through the NAT gateway, or directly from a public IP when nat_gateway = false): Anthropic, Cloudflare Turnstile, and the AWS APIs (SES, CloudFront, ECR, Secrets
 # Manager, CloudWatch Logs). Destinations are hostnames whose addresses change, so this cannot be narrowed by CIDR;
 # narrowing it further needs VPC endpoints plus an egress proxy, not worth it at this size. DNS to the VPC resolver
 # is not filtered by security groups.
