@@ -1,0 +1,27 @@
+# Caddy: HTTPS for the site and the only door in (compose.yml). Certificates come from Let's Encrypt automatically
+# for SITE_HOST (for example 3-107-31-228.sslip.io); "localhost" gets a local self-signed certificate instead.
+#
+# Caddy trusts no incoming X-Forwarded-For: it sets it to the visitor's own address, which the web tier reads with
+# TRUSTED_PROXY_HOPS=1 (SM-004). Cookie and Authorization headers are never written to logs.
+
+{$SITE_HOST} {
+	encode zstd gzip
+
+	# The API caps request bodies at 64 KB itself; this stops anything larger at the door.
+	request_body {
+		max_size 256KB
+	}
+
+	# SM-023: the cache-purge route is for the worker only, which calls web:3000 directly on the private network.
+	# Refused here for every spelling (Caddy matches the decoded path), and the route itself also refuses any request
+	# that carries the edge header set below.
+	@internal path_regexp internal (?i)^/api/revalidate
+	respond @internal 404
+
+	reverse_proxy web:3000 {
+		# Marks the request as coming from the internet (apps/web/app/api/revalidate/route.ts).
+		header_up x-origin-verify "edge"
+		# The web tier sets this from X-Forwarded-For and overwrites any client value (SM-004); drop it here too.
+		header_up -x-superme-client-ip
+	}
+}

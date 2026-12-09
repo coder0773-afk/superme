@@ -1176,3 +1176,26 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - mail from a personal sender is likely to land in spam.
 
   Follow-up: try CloudFront VPC origins on the real account, so the load balancer can be internal.
+
+### Single-server deployment for staging/beta (2026-12-10, owner request) — Verified locally; not run on the server yet
+
+- **Why:** the owner has one EC2 t3.micro in Sydney (`ap-southeast-2`, kept by owner choice) and no domain. The Terraform stack stays the production path.
+- **Files:** `deploy/single-server/` (`compose.yml`, `Caddyfile`, `env.example`, `setup.sh`, `update.sh`, `backup.sh`), `.github/workflows/images-single-server.yml`, `docs/ops/SINGLE_SERVER.md`. No application code, migrations or Terraform changed.
+- **Design:**
+  - Compose: postgres 17, redis 7 (password, AOF, `noeviction`), api, worker, web, Caddy; memory limits per service; only Caddy publishes ports (80/443).
+  - Caddy: automatic HTTPS via Let's Encrypt for `<ip>.sslip.io`; 256 KB body limit; `/api/revalidate` (any case) answers 404; replaces client `X-Forwarded-For`; strips `x-superme-client-ip`; sends the edge header the web tier expects. Web runs with `TRUSTED_PROXY_HOPS=1`.
+  - Production settings unchanged: secure cookies, SES email, Turnstile, OTP HMAC keys, no exposed OTPs.
+  - `update.sh`: immutable commit-SHA tags, migrations before rollout, health waits, smoke checks, `.env.previous` for rollback.
+  - `backup.sh` + systemd timer: nightly `pg_dump`, 7 days local, optional encrypted S3 copy.
+  - Workflow: manual, `main` only, pinned checkout, Trivy 0.76.2 with checksum, fails on fixable HIGH/CRITICAL, pushes to GHCR with `GITHUB_TOKEN`; repository variables passed through `env` (no inline expression in scripts).
+- **Bug found and fixed during testing:** the web container needs `API_INTERNAL_URL` at runtime (profile pages returned 503 without it).
+- **Commands run and results (local Docker Desktop, `SITE_HOST=localhost`, images built from this tree):**
+  - `update.sh` end to end, and again (idempotent): all services healthy.
+  - Smoke script through Caddy HTTPS: 13/13.
+  - Playwright (`example profile, sitemap and robots`, SM-034 perf spec) against `https://localhost`, desktop and mobile: 4 passed.
+  - Purge route 404 for every spelling, even with the real secret; cross-origin POST 403; 300 KB body 413; HTTP→HTTPS 308; forged XFF and client-IP header dropped; internal ports not published.
+  - Backup dump and `pg_restore --clean --if-exists`: exit 0, data intact.
+  - Idle memory: ~270 MB total.
+  - Workflow YAML parses.
+- **Not verified (needs the real server/accounts):** Let's Encrypt for sslip.io, GHCR push/pull, `setup.sh` on Amazon Linux 2023/Ubuntu, SES via the instance role, real Turnstile and sign-in, S3 upload, memory under load.
+- **Trade-offs (documented in `docs/ops/SINGLE_SERVER.md` §7):** single point of failure; no CDN/WAF; nightly backups only; IMDS hop limit 2 lets any container use the (minimal) instance role; data stored in Australia.
