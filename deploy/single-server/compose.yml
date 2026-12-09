@@ -1,0 +1,186 @@
+# Super Me on one server (staging or a small private beta). Guide: docs/ops/SINGLE_SERVER.md
+#
+#   browser ──HTTPS──▶ caddy :443 ──▶ web :3000 ──▶ api :4000 ──▶ postgres, redis
+#                                                  worker ───────▶ postgres, redis, web (cache purge), SES, Anthropic
+#
+# Only Caddy publishes ports (80 and 443). Postgres, Redis, the API and the worker are reachable only on the private
+# Docker network. Settings and secrets come from .env next to this file (copy env.example; never commit it).
+#
+# Memory limits are sized for a 1 GB instance with 2 GB of swap (setup.sh); measure with `docker stats` and adjust.
+
+name: superme
+
+x-api-env: &api-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://superme:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/superme
+  DATABASE_SSL: "false" # traffic stays on this host's private Docker network
+  DB_POOL_MAX: "5"
+  REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379
+  APP_ORIGIN: https://${SITE_HOST:?set SITE_HOST in .env}
+  COOKIE_SECURE: "true"
+  COOKIE_SECRET: ${COOKIE_SECRET:?set COOKIE_SECRET in .env}
+  OTP_HMAC_KEY: ${OTP_HMAC_KEY:?set OTP_HMAC_KEY in .env}
+  OTP_HMAC_KEY_PREVIOUS: ${OTP_HMAC_KEY_PREVIOUS:-}
+  DEV_EXPOSE_OTP: "false"
+  EMAIL_TRANSPORT: ses
+  EMAIL_FROM: ${EMAIL_FROM:?set EMAIL_FROM in .env}
+  AWS_REGION: ${SES_REGION:-ap-southeast-2}
+  AI_MODEL: ${AI_MODEL:-claude-haiku-5-5}
+  AI_DAILY_CALL_BUDGET: ${AI_DAILY_CALL_BUDGET:-200}
+  WEB_INTERNAL_URL: http://web:3000
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: superme
+      POSTGRES_DB: superme
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    # Small-memory settings; api (5) + worker (5) + migrate (1) connections stay far below max_connections.
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=40", "-c", "work_mem=4MB",
+              "-c", "log_min_duration_statement=500"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U superme -d superme"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 200m
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # noeviction: BullMQ jobs and sign-in codes must never be silently dropped. appendonly: survive restarts.
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes",
+              "--maxmemory", "96mb", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    mem_limit: 128m
+    networks: [internal]
+
+  # One-off: `docker compose run --rm migrate` (update.sh does this before starting new code).
+  migrate:
+    image: ${IMAGE_REGISTRY:-ghcr.io/coder0773-afk}/superme-api:${IMAGE_TAG:?set IMAGE_TAG in .env}
+    profiles: [tools]
+    command: ["node", "node_modules/@superme/db/dist/migrate.js"]
+    environment:
+      DATABASE_URL: postgres://superme:${POSTGRES_PASSWORD}@postgres:5432/superme
+      DATABASE_SSL: "false"
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [internal]
+
+  # One-off: `docker compose run --rm seed` creates the example profile once.
+  seed:
+    image: ${IMAGE_REGISTRY:-ghcr.io/coder0773-afk}/superme-api:${IMAGE_TAG}
+    profiles: [tools]
+    command: ["node", "dist/scripts/seed.js"]
+    environment:
+      DATABASE_URL: postgres://superme:${POSTGRES_PASSWORD}@postgres:5432/superme
+      DATABASE_SSL: "false"
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [internal]
+
+  api:
+    image: ${IMAGE_REGISTRY:-ghcr.io/coder0773-afk}/superme-api:${IMAGE_TAG}
+    restart: unless-stopped
+    command: ["node", "dist/main.js"]
+    # Each process gets only the secrets it reads (SM-040): no AI key or purge secret here.
+    environment:
+      <<: *api-env
+      API_PORT: "4000"
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:?set TURNSTILE_SECRET in .env}
+      NODE_OPTIONS: --max-old-space-size=160
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health/live',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    mem_limit: 256m
+    networks: [internal]
+
+  worker:
+    image: ${IMAGE_REGISTRY:-ghcr.io/coder0773-afk}/superme-api:${IMAGE_TAG}
+    restart: unless-stopped
+    command: ["node", "dist/worker.js"]
+    # No Turnstile secret here (SM-040). SES credentials come from the instance's IAM role (docs/ops/SINGLE_SERVER.md).
+    environment:
+      <<: *api-env
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      REVALIDATE_SECRET: ${REVALIDATE_SECRET:?set REVALIDATE_SECRET in .env}
+      NODE_OPTIONS: --max-old-space-size=160
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "dist/healthcheck-worker.js"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    mem_limit: 256m
+    networks: [internal]
+
+  web:
+    image: ${IMAGE_REGISTRY:-ghcr.io/coder0773-afk}/superme-web:${IMAGE_TAG}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      # Needed at runtime too: the build bakes it only into the /api/v1 rewrites (SM-043), while the server's own
+      # calls (the profile privacy gate, lib/server-api.ts, proxy.ts) read it when they run. Same as ecs.tf.
+      API_INTERNAL_URL: http://api:4000
+      REVALIDATE_SECRET: ${REVALIDATE_SECRET}
+      # One trusted proxy (Caddy) in front of the web server: it appends the visitor's address (SM-004).
+      TRUSTED_PROXY_HOPS: "1"
+      NODE_OPTIONS: --max-old-space-size=224
+    depends_on:
+      api: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/healthz',{signal:AbortSignal.timeout(4000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    mem_limit: 320m
+    networks: [internal]
+
+  caddy:
+    image: caddy:2.10-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_HOST: ${SITE_HOST}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      web: { condition: service_healthy }
+    mem_limit: 64m
+    networks: [internal]
+
+networks:
+  internal: {}
+
+volumes:
+  pgdata: {}
+  redisdata: {}
+  caddydata: {}
+  caddyconfig: {}

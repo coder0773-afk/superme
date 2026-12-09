@@ -1,0 +1,65 @@
+name: Images (single server)
+# Builds the api and web images for the single-server setup (deploy/single-server, docs/ops/SINGLE_SERVER.md) and
+# pushes them to GitHub's container registry, tagged with the full commit SHA. The server only pulls them: a 1 GB
+# instance cannot build the web app. Run by hand from main; then on the server: sudo /opt/superme/update.sh <sha>.
+#
+# amd64 (t3 instances). The AWS/ECS setup builds its own ARM64 images in deploy.yml; this workflow does not touch AWS.
+on:
+  workflow_dispatch:
+
+permissions: { contents: read, packages: write }
+concurrency:
+  group: images-single-server
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      REGISTRY: ghcr.io/${{ github.repository_owner }}
+      TAG: ${{ github.sha }}
+      # Passed as environment variables, never pasted into scripts.
+      SITE_URL: ${{ vars.SINGLE_SERVER_SITE_URL }}
+      TURNSTILE_SITE_KEY: ${{ vars.SINGLE_SERVER_TURNSTILE_SITE_KEY }}
+    steps:
+      - name: Guard
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "Release images come from main only (this run: $GITHUB_REF)."; exit 1; }
+          [ -n "$SITE_URL" ] || { echo "Set the repository variable SINGLE_SERVER_SITE_URL (https://<host>.sslip.io)."; exit 1; }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build images (amd64)
+        # Only public values are build arguments: the site address and the Turnstile site key end up in the browser
+        # bundle anyway. No secret is ever passed at build time.
+        run: |
+          docker build -f apps/api/Dockerfile -t $REGISTRY/superme-api:$TAG .
+          docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_SITE_URL="$SITE_URL" \
+            --build-arg NEXT_PUBLIC_TURNSTILE_SITE_KEY="$TURNSTILE_SITE_KEY" -t $REGISTRY/superme-web:$TAG .
+      - name: Install Trivy
+        # Same pinned release and checksum as ci.yml. Upgrade deliberately: both values change together.
+        env:
+          TRIVY_VERSION: 0.76.2
+          TRIVY_SHA256: bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+        run: |
+          f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          curl -sSfLo "$f" "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/$f"
+          echo "${TRIVY_SHA256}  $f" | sha256sum -c -
+          tar -xzf "$f" trivy
+      - name: Scan images (block on fixable high or critical)
+        # SM-024: nothing is pushed while an image has a HIGH or CRITICAL vulnerability that has a fix.
+        run: |
+          for i in api web; do
+            ./trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress $REGISTRY/superme-$i:$TAG
+            ./trivy image --scanners vuln --severity HIGH,CRITICAL --exit-code 0 --no-progress --quiet $REGISTRY/superme-$i:$TAG
+          done
+      - name: Push images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push $REGISTRY/superme-api:$TAG
+          docker push $REGISTRY/superme-web:$TAG
+          docker logout ghcr.io
+      - name: Next step
+        run: |
+          echo "### Images built for $TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "On the server: \`sudo /opt/superme/update.sh $TAG\`" >> "$GITHUB_STEP_SUMMARY"
