@@ -7,12 +7,41 @@ variable "region" {
   default = "ap-south-1"
 }
 variable "domain" {
-  description = "Public site domain, e.g. superme.in"
+  description = "Public site domain, e.g. superme.in. Empty: no custom domain; the site is served on CloudFront's own https://<id>.cloudfront.net address (staging without a domain; see docs/ops/STAGING_SETUP.md)."
   type        = string
+  default     = ""
+  validation {
+    # Without a domain the CloudFront-to-load-balancer hop is plain HTTP (edge.tf): never for production.
+    condition     = var.env != "production" || var.domain != ""
+    error_message = "Production needs a domain."
+  }
 }
 variable "route53_zone_id" {
-  description = "Hosted zone for the domain"
+  description = "Hosted zone for the domain. Required when domain is set; ignored otherwise."
   type        = string
+  default     = ""
+  validation {
+    condition     = var.domain == "" || var.route53_zone_id != ""
+    error_message = "route53_zone_id is required when domain is set."
+  }
+}
+variable "ses_sender_email" {
+  description = "Without a domain only: the one address sign-in emails are sent from. SES emails it a verification link that must be clicked before anything can be sent."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.domain != "" || can(regex("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$", var.ses_sender_email))
+    error_message = "Set ses_sender_email to a real address when domain is empty."
+  }
+}
+variable "nat_gateway" {
+  description = "true: app tasks run in private subnets and reach the internet through NAT (production). false: no NAT gateway, to save its fixed cost; app tasks run in the public subnets with a public IP, still accepting inbound traffic only from the load balancer (security.tf). The database and Redis stay private either way."
+  type        = bool
+  default     = true
+  validation {
+    condition     = var.env != "production" || var.nat_gateway
+    error_message = "Production keeps its tasks in private subnets behind NAT."
+  }
 }
 variable "image_tag" {
   description = "Container image tag to deploy (the git SHA)"
@@ -21,6 +50,21 @@ variable "image_tag" {
 variable "db_instance_class" {
   type    = string
   default = "db.t4g.medium"
+}
+variable "db_allocated_storage" {
+  description = "Initial RDS storage in GB (the RDS free tier covers 20)."
+  type        = number
+  default     = 50
+}
+variable "db_max_allocated_storage" {
+  description = "RDS storage autoscaling ceiling in GB; 0 turns autoscaling off."
+  type        = number
+  default     = 500
+}
+variable "db_performance_insights" {
+  description = "RDS Performance Insights (not available on every micro instance class)."
+  type        = bool
+  default     = true
 }
 variable "db_multi_az" {
   type    = bool

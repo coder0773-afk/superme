@@ -1,5 +1,13 @@
-# ---- TLS ----
+locals {
+  # Empty domain: staging without a domain (variables.tf). The site is served on CloudFront's own address.
+  custom_domain = var.domain != ""
+  # What CloudFront connects to: origin.<domain> over HTTPS, or the load balancer's own name over HTTP.
+  origin_host = local.custom_domain ? "origin.${var.domain}" : aws_lb.main.dns_name
+}
+
+# ---- TLS (custom domain only) ----
 resource "aws_acm_certificate" "edge" {
+  count             = local.custom_domain ? 1 : 0
   provider          = aws.us_east_1
   domain_name       = var.domain
   validation_method = "DNS"
@@ -7,13 +15,14 @@ resource "aws_acm_certificate" "edge" {
 }
 
 resource "aws_acm_certificate" "alb" {
+  count             = local.custom_domain ? 1 : 0
   domain_name       = "origin.${var.domain}"
   validation_method = "DNS"
   lifecycle { create_before_destroy = true }
 }
 
 resource "aws_route53_record" "cert" {
-  for_each = { for o in concat(tolist(aws_acm_certificate.edge.domain_validation_options), tolist(aws_acm_certificate.alb.domain_validation_options)) : o.domain_name => o }
+  for_each = local.custom_domain ? { for o in concat(tolist(aws_acm_certificate.edge[0].domain_validation_options), tolist(aws_acm_certificate.alb[0].domain_validation_options)) : o.domain_name => o } : {}
   zone_id  = var.route53_zone_id
   name     = each.value.resource_record_name
   type     = each.value.resource_record_type
@@ -22,14 +31,33 @@ resource "aws_route53_record" "cert" {
 }
 
 resource "aws_acm_certificate_validation" "edge" {
+  count                   = local.custom_domain ? 1 : 0
   provider                = aws.us_east_1
-  certificate_arn         = aws_acm_certificate.edge.arn
+  certificate_arn         = aws_acm_certificate.edge[0].arn
   validation_record_fqdns = [for r in aws_route53_record.cert : r.fqdn]
 }
 
 resource "aws_acm_certificate_validation" "alb" {
-  certificate_arn         = aws_acm_certificate.alb.arn
+  count                   = local.custom_domain ? 1 : 0
+  certificate_arn         = aws_acm_certificate.alb[0].arn
   validation_record_fqdns = [for r in aws_route53_record.cert : r.fqdn]
+}
+
+moved {
+  from = aws_acm_certificate.edge
+  to   = aws_acm_certificate.edge[0]
+}
+moved {
+  from = aws_acm_certificate.alb
+  to   = aws_acm_certificate.alb[0]
+}
+moved {
+  from = aws_acm_certificate_validation.edge
+  to   = aws_acm_certificate_validation.edge[0]
+}
+moved {
+  from = aws_acm_certificate_validation.alb
+  to   = aws_acm_certificate_validation.alb[0]
 }
 
 # ---- Load balancer (origin) ----
@@ -69,11 +97,37 @@ resource "aws_lb_target_group" "web" {
 }
 
 resource "aws_lb_listener" "https" {
+  count             = local.custom_domain ? 1 : 0
   load_balancer_arn = aws_lb.main.arn
   port              = 443
   protocol          = "HTTPS"
   ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
-  certificate_arn   = aws_acm_certificate_validation.alb.certificate_arn
+  certificate_arn   = aws_acm_certificate_validation.alb[0].certificate_arn
+  default_action {
+    type = "fixed-response"
+    fixed_response {
+      content_type = "text/plain"
+      message_body = "Forbidden"
+      status_code  = "403"
+    }
+  }
+}
+
+moved {
+  from = aws_lb_listener.https
+  to   = aws_lb_listener.https[0]
+}
+
+# Without a domain there is no certificate for the load balancer, so CloudFront reaches it over HTTP. Still only from
+# CloudFront's addresses (security.tf) and only with the secret header (rule below), but the header and the traffic
+# cross that hop unencrypted: acceptable for a staging environment with test data only, never for production.
+# Production always sets a domain (envs/production.tfvars).
+#trivy:ignore:AWS-0054
+resource "aws_lb_listener" "http" {
+  count             = local.custom_domain ? 0 : 1
+  load_balancer_arn = aws_lb.main.arn
+  port              = 80
+  protocol          = "HTTP"
   default_action {
     type = "fixed-response"
     fixed_response {
@@ -86,7 +140,7 @@ resource "aws_lb_listener" "https" {
 
 # Only requests carrying CloudFront's secret header reach the app.
 resource "aws_lb_listener_rule" "from_cloudfront" {
-  listener_arn = aws_lb_listener.https.arn
+  listener_arn = local.custom_domain ? aws_lb_listener.https[0].arn : aws_lb_listener.http[0].arn
   priority     = 1
   condition {
     http_header {
@@ -101,6 +155,7 @@ resource "aws_lb_listener_rule" "from_cloudfront" {
 }
 
 resource "aws_route53_record" "origin" {
+  count   = local.custom_domain ? 1 : 0
   zone_id = var.route53_zone_id
   name    = "origin.${var.domain}"
   type    = "A"
@@ -109,6 +164,11 @@ resource "aws_route53_record" "origin" {
     zone_id                = aws_lb.main.zone_id
     evaluate_target_health = true
   }
+}
+
+moved {
+  from = aws_route53_record.origin
+  to   = aws_route53_record.origin[0]
 }
 
 # ---- CDN ----
@@ -120,17 +180,17 @@ resource "aws_cloudfront_distribution" "main" {
   enabled         = true
   is_ipv6_enabled = true
   http_version    = "http2and3"
-  aliases         = [var.domain]
+  aliases         = local.custom_domain ? [var.domain] : []
   price_class     = "PriceClass_200"
   web_acl_id      = aws_wafv2_web_acl.edge.arn
 
   origin {
     origin_id   = "web"
-    domain_name = "origin.${var.domain}"
+    domain_name = local.origin_host
     custom_origin_config {
       http_port              = 80
       https_port             = 443
-      origin_protocol_policy = "https-only"
+      origin_protocol_policy = local.custom_domain ? "https-only" : "http-only"
       origin_ssl_protocols   = ["TLSv1.2"]
     }
     custom_header {
@@ -165,15 +225,18 @@ resource "aws_cloudfront_distribution" "main" {
   restrictions {
     geo_restriction { restriction_type = "none" }
   }
+  # Without a domain: CloudFront's own *.cloudfront.net certificate. CloudFront then fixes the minimum TLS version
+  # itself (it cannot be raised with the default certificate); browsers negotiate TLS 1.2 or 1.3 anyway.
   viewer_certificate {
-    acm_certificate_arn      = aws_acm_certificate_validation.edge.certificate_arn
-    ssl_support_method       = "sni-only"
-    minimum_protocol_version = "TLSv1.2_2021"
+    cloudfront_default_certificate = !local.custom_domain
+    acm_certificate_arn            = local.custom_domain ? aws_acm_certificate_validation.edge[0].certificate_arn : null
+    ssl_support_method             = local.custom_domain ? "sni-only" : null
+    minimum_protocol_version       = local.custom_domain ? "TLSv1.2_2021" : "TLSv1"
   }
 }
 
 resource "aws_route53_record" "site" {
-  for_each = toset(["A", "AAAA"])
+  for_each = local.custom_domain ? toset(["A", "AAAA"]) : toset([])
   zone_id  = var.route53_zone_id
   name     = var.domain
   type     = each.key

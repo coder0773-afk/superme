@@ -1138,3 +1138,41 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Change:** `.github/workflows/deploy.yml` no longer has a `push` trigger; only `workflow_dispatch` remains (staging by default; production from `main` behind the `production` environment's reviewer; rollback by `image_tag`). Guard, plan check, image scan and smoke test are unchanged. `docs/ops/ROLLBACK.md` and `infra/README.md` updated.
 - **Impact:** staging no longer follows `main` automatically; someone starts each release. Production was already by hand, so its controls are unchanged. To restore automatic staging deploys once staging exists, add `push: { branches: [main] }` under `on:`.
 - **Verification:** the workflow parses as YAML; after the push, the Actions API should list a CI run and no Deploy run for the commit.
+
+### Low-cost staging without a domain (2026-12-09, owner request) — Verified locally (mock provider); not applied
+
+- **Why:** the owner has a new AWS account with free-tier credits and no domain yet. The staging setup assumed a Route 53 domain (certificates, CloudFront alias, SES domain identity) and paid for a NAT gateway (about $35 a month).
+- **Change (Terraform; every new option defaults to the previous behaviour, so production is unchanged):**
+  - `variables.tf`:
+    - `domain` and `route53_zone_id` are now optional;
+    - new: `ses_sender_email`, `nat_gateway`, `db_allocated_storage`, `db_max_allocated_storage`, `db_performance_insights`;
+    - validations: production requires a domain and NAT; no domain requires a sender address; a domain requires a zone.
+  - `edge.tf`: certificates, DNS records and the HTTPS listener only exist with a domain. Without one there is an HTTP listener on port 80, CloudFront's default certificate, an `http-only` origin pointing at the load balancer's own name, and no alias. The secret-header rule is unchanged. `moved` blocks keep existing state addresses.
+  - `security.tf`: the load balancer accepts CloudFront's prefix list on 443, or on 80 without a domain.
+  - `network.tf`: without NAT there is no NAT gateway or EIP, the private route tables have no default route, the services run in the public subnets with `assign_public_ip`, and the S3 gateway endpoint also serves the public route table.
+  - `email.tf` and `iam.tf`: without a domain, one SES email identity (the sender). The worker may also send to this account's own identities, which IAM checks for recipients while SES is in the sandbox.
+  - `ecs.tf`: `APP_ORIGIN`, `NEXT_PUBLIC_SITE_URL` and `EMAIL_FROM` come from the CloudFront address and the sender when there is no domain.
+  - `outputs.tf`: `site_url` follows the mode; new `task_subnets` and `task_assign_public_ip`.
+  - `envs/staging.tfvars`: no domain, no NAT, `db.t4g.micro` with 20 GB (no storage autoscaling, no Performance Insights), `cache.t4g.micro`, `max_tasks = 2`, WAF on in Count mode.
+- **Workflow:** `deploy.yml`'s migrate step now uses `task_subnets` and `assignPublicIp`. Without NAT, a task in a private subnet could not pull its image.
+- **CI:** the `infra` job also runs `terraform test`, and the Trivy gate with each environment's tfvars.
+- **Tests (`infra/terraform/tests/environment_modes.tftest.hcl`, mock AWS provider, no credentials):** 7 runs.
+  - Staging without a domain or NAT: no NAT and no route out of the private subnets; public IPs on every service; no certificates or DNS; HTTP listener and port 80 only; the CloudFront default certificate with an `http-only` origin; a sender identity; the header rule present.
+  - Free-tier sizes reach the database, which stays encrypted and private.
+  - Production: NAT ×2; no public IPs; HTTPS only; port 443; TLS 1.2 or later with its own certificate; the alias; DKIM; deletion protection.
+  - Four validation refusals.
+  - **Mutation check:** giving production tasks public IPs, or creating the HTTP listener with a domain, each fails the production run; the restored files pass 7/7.
+- **Commands run and results:**
+  - `terraform fmt -check -recursive`: clean.
+  - `init -backend=false` and `validate` (scratch copy): valid.
+  - `terraform test`: 7 passed.
+  - Trivy 0.76.2 HIGH/CRITICAL gate: exit 0 with defaults, with `staging.tfvars` and with `production.tfvars`. New MEDIUM/LOW on staging: Performance Insights off (AWS-0133, intended); otherwise the known items.
+  - `deploy.yml` and `ci.yml` parse as YAML.
+- **Not verified (needs a real account):** the real `plan` and `apply`; CloudFront to an HTTP origin; SES sandbox sending from a personal address; free-tier eligibility of the chosen sizes; the cost estimates in `docs/ops/STAGING_SETUP.md`.
+- **Security trade-offs (staging only, documented in `docs/ops/STAGING_SETUP.md` §8):**
+  - the CloudFront-to-load-balancer hop is unencrypted;
+  - the tasks have public IPs, with inbound traffic still limited by the security group;
+  - CloudFront's default certificate sets the minimum TLS version;
+  - mail from a personal sender is likely to land in spam.
+
+  Follow-up: try CloudFront VPC origins on the real account, so the load balancer can be internal.

@@ -21,8 +21,8 @@ resource "aws_db_instance" "main" {
   engine                          = "postgres"
   engine_version                  = "17"
   instance_class                  = var.db_instance_class
-  allocated_storage               = 50
-  max_allocated_storage           = 500
+  allocated_storage               = var.db_allocated_storage
+  max_allocated_storage           = var.db_max_allocated_storage
   storage_type                    = "gp3"
   storage_encrypted               = true
   db_name                         = "superme"
@@ -38,7 +38,7 @@ resource "aws_db_instance" "main" {
   deletion_protection             = var.env == "production"
   skip_final_snapshot             = var.env != "production"
   final_snapshot_identifier       = "${local.name}-final"
-  performance_insights_enabled    = true
+  performance_insights_enabled    = var.db_performance_insights
   auto_minor_version_upgrade      = true
   enabled_cloudwatch_logs_exports = ["postgresql"]
 }

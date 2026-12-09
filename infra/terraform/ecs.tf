@@ -32,7 +32,9 @@ locals {
   api_image = "${aws_ecr_repository.repo["api"].repository_url}:${var.image_tag}"
   web_image = "${aws_ecr_repository.repo["web"].repository_url}:${var.image_tag}"
   db_url    = "postgres://superme@${aws_db_instance.main.address}:5432/superme"
-  site_url  = "https://${var.domain}"
+  # Without a custom domain the site lives on CloudFront's own address (edge.tf).
+  site_url   = local.custom_domain ? "https://${var.domain}" : "https://${aws_cloudfront_distribution.main.domain_name}"
+  email_from = local.custom_domain ? "Super Me <hello@${var.domain}>" : "Super Me <${var.ses_sender_email}>"
 
   # Non-secret settings shared by the api, worker and migrate tasks.
   api_env = [
@@ -44,7 +46,7 @@ locals {
     { name = "DATABASE_SSL", value = "true" },
     { name = "AI_MODEL", value = var.ai_model },
     { name = "EMAIL_TRANSPORT", value = "ses" },
-    { name = "EMAIL_FROM", value = "Super Me <hello@${var.domain}>" },
+    { name = "EMAIL_FROM", value = local.email_from },
     { name = "AWS_REGION", value = var.region },
     { name = "WEB_INTERNAL_URL", value = "http://web:3000" },
     { name = "CLOUDFRONT_DISTRIBUTION_ID", value = aws_cloudfront_distribution.main.id }
@@ -170,8 +172,9 @@ resource "aws_ecs_service" "api" {
   desired_count   = var.api_count
   launch_type     = "FARGATE"
   network_configuration {
-    subnets         = aws_subnet.private[*].id
-    security_groups = [aws_security_group.app.id]
+    subnets          = local.task_subnets
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = local.task_assign_public_ip
   }
   service_connect_configuration {
     enabled = true
@@ -197,8 +200,9 @@ resource "aws_ecs_service" "worker" {
   desired_count   = var.worker_count
   launch_type     = "FARGATE"
   network_configuration {
-    subnets         = aws_subnet.private[*].id
-    security_groups = [aws_security_group.app.id]
+    subnets          = local.task_subnets
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = local.task_assign_public_ip
   }
   service_connect_configuration { enabled = true }
   deployment_circuit_breaker {
@@ -216,8 +220,9 @@ resource "aws_ecs_service" "web" {
   # Time for a cold Next.js task to start before ALB health checks count against it (SM-012).
   health_check_grace_period_seconds = 60
   network_configuration {
-    subnets         = aws_subnet.private[*].id
-    security_groups = [aws_security_group.app.id]
+    subnets          = local.task_subnets
+    security_groups  = [aws_security_group.app.id]
+    assign_public_ip = local.task_assign_public_ip
   }
   load_balancer {
     target_group_arn = aws_lb_target_group.web.arn

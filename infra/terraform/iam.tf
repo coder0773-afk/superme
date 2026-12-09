@@ -48,7 +48,12 @@ resource "aws_iam_role" "worker" {
 resource "aws_iam_role_policy" "worker" {
   role = aws_iam_role.worker.id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
-    { Effect = "Allow", Action = ["ses:SendEmail"], Resource = [aws_sesv2_email_identity.domain.arn, "arn:aws:ses:${var.region}:*:configuration-set/*"] },
+    # Without a domain SES is expected to stay in the sandbox, where IAM also checks the call against each
+    # recipient's verified identity; so this account's own identities are allowed there, and only there.
+    { Effect = "Allow", Action = ["ses:SendEmail"], Resource = concat(
+      [local.ses_identity_arn, "arn:aws:ses:${var.region}:*:configuration-set/*"],
+      local.custom_domain ? [] : ["arn:aws:ses:${var.region}:${data.aws_caller_identity.current.account_id}:identity/*"]
+    ) },
     { Effect = "Allow", Action = ["cloudfront:CreateInvalidation"], Resource = [aws_cloudfront_distribution.main.arn] }
   ] })
 }

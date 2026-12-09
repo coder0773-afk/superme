@@ -85,6 +85,8 @@ jobs:
         run: |
           terraform -chdir=infra/terraform init -backend=false -input=false
           terraform -chdir=infra/terraform validate
+      - name: terraform test (environment modes, mock provider, no AWS access)
+        run: terraform -chdir=infra/terraform test
       - name: Install Trivy
         run: |
           f="trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
@@ -94,6 +96,9 @@ jobs:
       - name: Misconfiguration scan (high and critical fail)
         run: |
           ./trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 infra/terraform
+          # Also as each environment is configured: staging has no domain and no NAT, production has both.
+          ./trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 --tf-vars infra/terraform/envs/staging.tfvars infra/terraform
+          ./trivy config --quiet --severity HIGH,CRITICAL --exit-code 1 --tf-vars infra/terraform/envs/production.tfvars infra/terraform
           ./trivy config --quiet --severity MEDIUM,LOW --exit-code 0 infra/terraform
 
   test:
