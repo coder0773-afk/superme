@@ -17,6 +17,11 @@ RUN pnpm --filter @superme/api... build \
 
 FROM node:22-bookworm-slim
 ENV NODE_ENV=production NODE_EXTRA_CA_CERTS=/app/rds-ca.pem
+# Runtime hardening: apply Debian security updates published after the base image was built, and remove npm and
+# corepack. The app runs with plain `node`; the bundled npm only adds packages for the image scan to flag.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/* \
+ && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+           /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 WORKDIR /app
 # Amazon RDS certificate bundle, so DATABASE_SSL=true verifies the database certificate. Vendored, not downloaded at
 # build time (SM-024): see apps/api/certs/README.md for its source, checksum and how to refresh it.
