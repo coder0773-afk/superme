@@ -1199,3 +1199,9 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - Workflow YAML parses.
 - **Not verified (needs the real server/accounts):** Let's Encrypt for sslip.io, GHCR push/pull, `setup.sh` on Amazon Linux 2023/Ubuntu, SES via the instance role, real Turnstile and sign-in, S3 upload, memory under load.
 - **Trade-offs (documented in `docs/ops/SINGLE_SERVER.md` §7):** single point of failure; no CDN/WAF; nightly backups only; IMDS hop limit 2 lets any container use the (minimal) instance role; data stored in Australia.
+- **Follow-up (2026-12-10): first "Images (single server)" run blocked by the image scan — fixed.**
+  - Root cause: every flagged Node package (tar, cross-spawn, brace-expansion, picomatch, pacote, ip-address) was inside the npm CLI bundled with `node:22-bookworm-slim` (`/usr/local/lib/node_modules/npm`), plus Debian packages (libc, PAM, util-linux, zlib, zstd) with published fixes. None came from the app's own dependencies.
+  - Change: the runtime stage of `apps/api/Dockerfile` and `apps/web/Dockerfile` runs `apt-get upgrade` and removes npm, npx and corepack. The build stage is unchanged. The AWS images (`deploy.yml`) get the same change.
+  - Verified locally: both images pass the workflow's gate (Trivy, HIGH/CRITICAL fixable, exit 0); `npm` absent in the container; migrations run; all services healthy; smoke 13/13; Playwright SM-034 2/2; opengraph image and 404 checked by hand.
+  - Found while testing (unchanged): the sitemap is built at image build time without the API and refreshes at most hourly (`revalidate = 3600`), so new profiles can be missing from it for up to an hour after a release. Low impact; the profile pages themselves are not affected.
+  - Trade-off: `apt-get upgrade` makes builds depend on the Debian mirror at build time, so two builds can differ; the immutable SHA tag still identifies what runs.
