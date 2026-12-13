@@ -1205,3 +1205,21 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
   - Verified locally: both images pass the workflow's gate (Trivy, HIGH/CRITICAL fixable, exit 0); `npm` absent in the container; migrations run; all services healthy; smoke 13/13; Playwright SM-034 2/2; opengraph image and 404 checked by hand.
   - Found while testing (unchanged): the sitemap is built at image build time without the API and refreshes at most hourly (`revalidate = 3600`), so new profiles can be missing from it for up to an hour after a release. Low impact; the profile pages themselves are not affected.
   - Trade-off: `apt-get upgrade` makes builds depend on the Debian mirror at build time, so two builds can differ; the immutable SHA tag still identifies what runs.
+
+### Admin page (2026-12-13, owner request) — Verified locally; not deployed
+
+- **Owner decisions:** admin role stored in the database; admins can view and suspend/restore (no delete); no profile content for admins, whatever the privacy mode.
+- **Database:** migration `0003_admin_role.sql` adds `user_role` (`user`/`admin`) and `users.role` (default `user`). Additive; the previous app version ignores it.
+- **Granting:** only from the server (`apps/api/src/scripts/admin.ts`: grant / revoke / list, audited as `admin.grant` / `admin.revoke`). There is no API for it, so a stolen admin session can't create admins.
+- **API (`apps/api/src/admin/`):** `GET /admin/stats`, `GET /admin/users` (search email or handle as literal text, keyset pages of 25), `GET /admin/users/:id` (metadata, session count, consents, audit actions without IPs or values), `PUT /admin/users/:id/status` (suspend/restore, reason required), `POST /admin/users/:id/sign-out`.
+  - `AdminGuard`: role read from the database on every request (revocation is immediate); sign-in must be under 12 hours old (`reauth`); 300 requests/minute per admin; all responses `no-store`.
+  - Every view is audited (`admin.view`, search text not stored); actions are audited in the same transaction.
+  - Suspend: status `suspended`, sessions deleted, purge recorded in the outbox; the public read path already requires an active owner, so the profile stops being served at once. Restore purges again. No action on yourself, other admins or deleted accounts.
+  - `/me` is unchanged: the role is kept off `req.user`.
+- **Web:** `/admin` and `/admin/users/[id]` (client pages, `noindex`, disallowed in robots.txt). `admin` added to the browser API allowlist (SM-015). Sign-in accepts `?next=` only for `/admin` paths (no open redirect).
+- **Tests:** `apps/api/test/admin.test.ts` (15): access control 401/403 on every route, role grant rules, no-store, view auditing, 12-hour reauth, CSRF, paging without gaps, literal search, metadata-only detail for a private profile, suspend/restore effects (sessions, public read, meta check, outbox, audit), sign-out everywhere, self/admin/deleted refusals, immediate revocation. Web: allowlist cases and `adminReturnPath` (2 files).
+  - Mutation check: disabling the role check fails 2 tests.
+- **Commands run and results:** API suite 128/128 (13 files, throwaway Postgres 17 and Redis 7 on ports 55432/56379 because local Windows PostgreSQL services hold 5432); shared 15/15; web unit tests above 4/4; lint and typechecks clean; web production build.
+- **Browser check (Chrome, production build):** non-admin sees "Not available"; after `admin.js grant`, the overview loads (5 stat cards, 14-day chart, user list); search; user page; suspend with reason → the suspended user's `/me` is 401; mobile 390 px with no horizontal page scroll.
+- **Not verified:** on the real server; with many users (queries use existing indexes except the email/handle substring search, which scans `users` — fine for staging scale, revisit with `EXPLAIN` past ~100k accounts).
+- **Remaining risk:** an admin can still read account emails and metadata, by design; the audit log is the control. Admin emails are not shown to other users.

@@ -186,6 +186,25 @@ Migrations aren't undone; they are written to work with the previous release
 
 Logs rotate at 10 MB × 3 files per container.
 
+### Admin page (`/admin`)
+Admins can see sign-up and usage numbers, search accounts by email or handle,
+and suspend or restore an account. They see account and profile metadata only,
+never profile content. Every view and action is written to the audit log.
+
+The admin role can only be granted on the server; there is no button or API
+for it. Sign in on the site once with the email, then:
+
+```sh
+cd /opt/superme
+sudo docker compose run --rm api node dist/scripts/admin.js grant you@example.com
+sudo docker compose run --rm api node dist/scripts/admin.js list
+sudo docker compose run --rm api node dist/scripts/admin.js revoke you@example.com
+```
+
+Open `https://<your-site>/admin`. An admin sign-in lasts 12 hours for the
+admin pages (the normal session continues); after that the page asks you to
+sign in again. Admins can't suspend themselves or other admins.
+
 ### Backups and restore
 Nightly at 20:30 UTC (06:30/07:30 Sydney): a `pg_dump` into
 `/opt/superme/backups` (kept 7 days) and, if `BACKUP_BUCKET` is set, a copy to

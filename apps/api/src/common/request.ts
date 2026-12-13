@@ -1,7 +1,8 @@
 import { isIP } from 'node:net';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 
-export type Req = FastifyRequest & { user?: { id: string; email: string }; sessionId?: string };
+/** `role` and `sessionCreatedAt` are kept off `user`, which /me returns as is. */
+export type Req = FastifyRequest & { user?: { id: string; email: string }; sessionId?: string; role?: 'user' | 'admin'; sessionCreatedAt?: Date };
 export type Res = FastifyReply;
 
 /** Set by the web tier's proxy.ts on every forwarded request, replacing anything the client sent (SM-004). */
