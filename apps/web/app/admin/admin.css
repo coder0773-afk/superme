@@ -1,0 +1,38 @@
+/* Admin pages only (app/admin/layout.tsx). Builds on the shared tokens in styles/superme.css. */
+.adm .card-title { font-size: 15px; }
+.adm-stats { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin-bottom: 16px; }
+.adm-stat .k { font-size: 12px; color: var(--muted); font-weight: 600; }
+.adm-stat .n { font-size: 30px; font-weight: 800; letter-spacing: -0.03em; margin-top: 4px; }
+.adm-stat .s { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+.adm-bars { list-style: none; display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 6px; align-items: end; height: 150px; margin: 16px 0 0; padding: 0; }
+.adm-bars li { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
+.adm-bars .bar { width: 100%; max-width: 28px; min-height: 2px; background: var(--primary); border-radius: 4px 4px 0 0; }
+.adm-bars .v { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.adm-bars .d { font-size: 10px; color: var(--subtle); margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+
+.adm-search { display: grid; grid-template-columns: minmax(0, 1fr) 160px auto; gap: 8px; margin-top: 16px; }
+.adm-table-wrap { overflow-x: auto; margin-top: 16px; }
+.adm-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.adm-table th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.adm-table td { padding: 10px; border-bottom: 1px solid var(--border-soft); white-space: nowrap; }
+.adm-table td a { color: var(--link); font-weight: 600; }
+
+.adm-badge { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-weight: 700; background: var(--bg-2); color: var(--muted); }
+.adm-badge.s-active { background: var(--success-soft); color: var(--success); }
+.adm-badge.s-suspended { background: var(--warning-soft); color: var(--warning); }
+.adm-badge.s-admin { background: var(--primary-soft); color: var(--primary-ink); }
+
+.adm-email { word-break: break-all; font-size: 24px !important; }
+.adm-cols { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.adm-note { background: var(--success-soft); color: var(--success); font-weight: 600; }
+.adm-confirm p { color: var(--muted); }
+.adm-confirm .field { display: grid; gap: 6px; margin-top: 12px; }
+.adm-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; font-size: 13px; }
+.adm-list li { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.adm-list code { font-size: 12.5px; }
+
+@media (max-width: 640px) {
+  .adm-search { grid-template-columns: 1fr; }
+  .adm-bars .d { display: none; }
+}

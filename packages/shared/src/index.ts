@@ -7,3 +7,4 @@ export * from './prompt.js';
 export * from './handle.js';
 export * from './public-view.js';
 export * from './cover.js';
+export * from './admin.js';

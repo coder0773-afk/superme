@@ -8,11 +8,14 @@ const createdAt = () => timestamp('created_at', { withTimezone: true }).notNull(
 export const privacyMode = pgEnum('privacy_mode', ['private', 'link', 'indexed']);
 export const draftStatus = pgEnum('draft_status', ['queued', 'generating', 'ready', 'failed']);
 export const userStatus = pgEnum('user_status', ['active', 'suspended', 'deleted']);
+/** Admins can open /admin. Granted and revoked only from the server (apps/api/src/scripts/admin.ts), never through the API. */
+export const userRole = pgEnum('user_role', ['user', 'admin']);
 
 export const users = pgTable('users', {
   id: id(),
   email: text('email').notNull(),
   status: userStatus('status').notNull().default('active'),
+  role: userRole('role').notNull().default('user'),
   createdAt: createdAt(),
   lastSignInAt: timestamp('last_sign_in_at', { withTimezone: true }),
   deletedAt: timestamp('deleted_at', { withTimezone: true })
