@@ -173,6 +173,26 @@ sudo /opt/superme/update.sh <that sha>
 Migrations aren't undone; they are written to work with the previous release
 (see `docs/ops/ROLLBACK.md`).
 
+### Own domain and `www`
+
+Point the domain's A record at the Elastic IP, add the domain (and `www.`) to
+the Turnstile widget's hostnames, set the GitHub variable
+`SINGLE_SERVER_SITE_URL` to `https://<domain>` and rebuild the images, then
+set `SITE_HOST=<domain>` in `/opt/superme/.env` and run `update.sh`.
+
+`www.<SITE_HOST>` answers with a permanent (301) redirect to the main address,
+keeping the path and query. It gets its own certificate, so it needs a DNS
+record too: a CNAME to the main domain, or an A record to the same IP.
+
+`update.sh` doesn't copy files from the repo. When `Caddyfile` changes, copy
+it over and recreate Caddy:
+
+```sh
+scp -i <key.pem> deploy/single-server/Caddyfile ec2-user@<ip>:~/
+sudo install -m 644 ~/Caddyfile /opt/superme/Caddyfile
+cd /opt/superme && sudo docker compose up -d --force-recreate caddy
+```
+
 ## 6. Day-to-day
 
 | Task | Command (in `/opt/superme`) |
