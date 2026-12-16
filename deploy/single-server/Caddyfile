@@ -25,3 +25,10 @@
 		header_up -x-superme-client-ip
 	}
 }
+
+# www.<site> answers with a permanent redirect to the main address, keeping the path and query. It gets its own
+# certificate, so it needs a DNS record too (a CNAME to the main domain, or an A record to the same IP). Without one,
+# Caddy just logs failed certificate attempts for www; the main site is unaffected.
+www.{$SITE_HOST} {
+	redir https://{$SITE_HOST}{uri} permanent
+}

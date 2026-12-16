@@ -1223,3 +1223,10 @@ For each fix, record: finding ID, root cause, files changed, migration or infras
 - **Browser check (Chrome, production build):** non-admin sees "Not available"; after `admin.js grant`, the overview loads (5 stat cards, 14-day chart, user list); search; user page; suspend with reason → the suspended user's `/me` is 401; mobile 390 px with no horizontal page scroll.
 - **Not verified:** on the real server; with many users (queries use existing indexes except the email/handle substring search, which scans `users` — fine for staging scale, revisit with `EXPLAIN` past ~100k accounts).
 - **Remaining risk:** an admin can still read account emails and metadata, by design; the audit log is the control. Admin emails are not shown to other users.
+
+### `www` redirect on the single server (2026-12-16, owner request) — Verified locally; not run on the server yet
+
+- **Change:** `deploy/single-server/Caddyfile` adds a `www.{$SITE_HOST}` site that answers `301` to `https://{$SITE_HOST}{uri}` (path and query kept). The main site block is unchanged. `docs/ops/SINGLE_SERVER.md` gains "Own domain and `www`": DNS, Turnstile and `SITE_HOST` steps, and how to copy a changed Caddyfile to the server (`update.sh` doesn't).
+- **Commands run and results:** `caddy validate` (caddy:2.10-alpine, `SITE_HOST=getsuper.me`): valid. Behaviour test in a throwaway Caddy container with `SITE_HOST=localhost`: `https://www.localhost/oliver-grant?ref=x` → 301 `https://localhost/oliver-grant?ref=x`; `http://www.localhost/a` → 308 to HTTPS first; `https://localhost/api/revalidate` still 404.
+- **Not verified:** a real Let's Encrypt certificate for `www.getsuper.me` (needs DNS at the server).
+- **Remaining risk:** without a `www` DNS record Caddy logs failed certificate attempts for `www`; the main site is unaffected.
