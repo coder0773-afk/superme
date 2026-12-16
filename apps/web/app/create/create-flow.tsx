@@ -33,9 +33,17 @@ const N_WORK: Nudge[] = [[Briefcase, 'What you do', 'I work as '], [Star, 'What 
 const N_LIFE: Nudge[] = [[Heart, 'What you love', 'Outside work I love '], [Languages, 'Languages you speak', 'I speak '], [House, 'Where you’re from', 'I grew up in '], [HandHeart, 'Causes you care about', 'I care deeply about ']];
 const DRAFT_MSGS = ['Reading what you wrote…', 'Finding your links and accounts…', 'Picking out your skills…', 'Writing your headline…', 'Putting your profile together…'];
 
+/**
+ * A new visit starts with an empty story (owner request, 2026-12-16); the sample is one click away ("Fill with an
+ * example"). Browsers that saved the old pre-filled sample before generating anything also start empty.
+ */
 const load = (): Saved => {
-  try { const s = JSON.parse(localStorage.getItem(KEY) || 'null'); if (s?.stage) return s; } catch { /* ignore */ }
-  return { stage: 'write', story: EXAMPLE_STORY, focus: 'both' };
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+    if (s?.stage === 'write' && !s.draftId && String(s.story ?? '').trim() === EXAMPLE_STORY) return { ...s, story: '' };
+    if (s?.stage) return s;
+  } catch { /* ignore */ }
+  return { stage: 'write', story: '', focus: 'both' };
 };
 
 export function CreateFlow() {

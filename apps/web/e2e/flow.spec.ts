@@ -29,9 +29,12 @@ test('home → story → draft → verify → publish → public profile → pri
   await expect(page.getByRole('heading', { name: /Be known for who you/ })).toBeVisible();
   await page.getByRole('link', { name: 'Create your identity' }).first().click();
 
-  // Step 1: tell your story (prefilled sample), generate
+  // Step 1: tell your story (the box starts empty), generate
   await expect(page.getByRole('heading', { name: 'Tell us about yourself' })).toBeVisible();
   const story = page.getByLabel('About you, in your own words');
+  await expect(story).toHaveValue('');
+  await page.getByRole('button', { name: 'Not sure how? Fill with an example' }).click();
+  await expect(story).not.toHaveValue('');
   await story.fill(`Hi, I’m Maya Lindqvist, a wildlife photographer in Stockholm. I’ve been shooting for 9 years. Find me at instagram.com/mayashoots. Outside work I love birdwatching and trekking. I speak Swedish, English and German. Open to collaborations and media interviews. Email ${email}.`);
   await page.getByRole('button', { name: /Generate my profile/ }).filter({ visible: true }).first().click();
 
